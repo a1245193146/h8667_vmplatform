@@ -18,7 +18,7 @@ Django 6
 
 关键决定(定稿依据见 git 历史 / 会话记录):
 
-- **后端不重写**:models/services(约万行 vCenter/Ansible/AD/防火墙引擎/LLM 对接)
+- **后端不重写**:models/services(约万行 vCenter/Ansible/AD/杀毒采集/LLM 对接)
   与 HTTP 层零耦合,只在其上加 DRF 薄接口层。API 层禁止写业务口径,
   一律委托既有实现——新旧两个页面读同一个函数,算不出两套数。
 - **前端 Vue 3 + Vite + TypeScript + Pinia + Element Plus + ECharts**(全本地引入,无 CDN)。
@@ -44,6 +44,7 @@ frontend/       # Vue 工程(源码);node_modules 不入库,构建产物 spa/sta
 | 二 | 磁盘扩容(提交/审批/历史)、serverops 控制台(问答 SSE 流式)、运维分析(影响/排查/登记/LLM) | ✅ 2026-10-24 |
 | 三 | 防火墙(看板/主机/规则/申请审批)、杀毒(看板/检出/处置)、报表(列表/生成/摘要+PDF 链接)、系统管理(配置/留痕/审计) | ✅ 2026-10-24 |
 | 收尾 | resize 子功能补齐(域名/授权/信任站点/变更)、fw/av 次级页补齐、旧路由 302 收编 | ✅ 2026-10-24 |
+| 下线 | 防火墙管理 + 受信任站点功能整模块下线(页面/接口/8 条 beat 任务;数据表暂留),新增「系统管理 → 主机清单」,报表口径 v2 | ✅ 2026-12-19 |
 
 ## 收尾收编(2026-10-24)
 
@@ -59,10 +60,34 @@ frontend/       # Vue 工程(源码);node_modules 不入库,构建产物 spa/sta
   同一行存档同源,重写只有引入第二套口径的风险)、各旧 AJAX API(无害)。
 - 旧模板文件保留在仓库但已不可达;稳定运行一个时期后可物理删除。
 
+## 功能下线:防火墙管理与受信任站点(2026-12-19)
+
+两个功能不再使用,整模块下线。数据表按运维决定**暂不删**,所以 `firewall` 包没有整个删掉。
+
+- **删掉的**:`frontend/src/views/FirewallView.vue` 与路由 `/app/firewall`、侧边栏菜单项;
+  `firewall` 的视图/序列化器/模板/URL/规则引擎/采集/事件入库/回收/审计(43 个文件);
+  resize 的受信任站点表单/视图/任务/模板;8 条 `fw-*` beat 任务;相关 API 路由与 302 收编条目。
+  旧地址(`/firewall/**`、`/trustsite/**`)一律 404——**刻意不跳转**:跳到别的页面会让人以为
+  "功能还在,只是换了地方"。
+- **留下的**:`FirewallHost`(主机资产表)、`AnsibleTaskRecord`、`run_playbook`、`playbook_sync`、
+  杀毒的 playbook/脚本,以及共用的 `echarts.min.js`(报表打印页、杀毒看板、链路看板都在用)。
+  应用名 `firewall` 不能改:`antivirus`、`opsanalysis` 的初始迁移依赖 `firewall.0001`,
+  外键指向 `firewall.firewallhost`。
+- **占位模型**:防火墙 6 张业务表与 `resize_trustsitetask` 的模型类原样保留(标了「已下线·占位」),
+  不注册后台、不被读写。删掉或改动这些类会生成删表/改表迁移——确认数据可弃之前不要动。
+- **新的入口**:「系统管理 → 主机清单」(`/app/sysmanage` 的一个标签页)承接主机表的查看、
+  inventory 同步、启用/停用;beat 新增 `host-sync-inventory`(每日 02:00);配置分组
+  `fw`(防火墙)改为 `host`(主机清单)。
+- **连带改动**:链路看板不再有"观测通信"边(数据源是防火墙的通信关系采集),探活改为回写主机在线状态;
+  报表口径升到 v2(防火墙四块与 F6 取消,"安全防护"维度只考核病毒防护面)。
+- **部署**:`python manage.py migrate`(两个迁移都只改选项或整理配置行,不动表结构),
+  然后重启 web、两个 worker、beat。详见 MANUAL §4 步骤 5 与「下线功能的存档表」。
+- **回退点**:分支 `chore/offline-firewall-trustsite` 的基线提交 `e0e3ced` 是下线前的完整工作区。
+
 ## 两条重要设计记录
 
 - **主机清单(Windows/Linux 分离的 inventory)**:控制台主机多选原来只显示
-  Windows——防火墙资产表只管 Windows,Linux 机器在控制机另一个 inventory 文件里。
+  Windows——主机资产表的 inventory 同步只收 `[windows]` 组,Linux 机器在控制机另一个 inventory 文件里。
   `GET /api/v1/serverops/hosts-linux/` 从 Linux inventory 异步补齐(首次 SSH 读、
   进程内缓存),前端挂载后合并、不阻塞首屏;失败不影响 Windows 选项与手输 IP。
 - **报表详情是摘要视图**(评分/各块 KPI/建议/数据缺口),完整六节版式与图表由

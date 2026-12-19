@@ -4,10 +4,10 @@
 留痕是"锦上添花"，主流程（采集/分析/处置）不能因为写不了一条日志而失败——
 尤其是数据库抖动或表还没 migrate 的时候。
 
-埋点位置只有两处，因为全平台的远程执行都必经它们：
+埋点位置（新增执行通道时必须同样接入，否则又会出现"任务没有日志"）：
   firewall/services/ansible_executor.py: run_playbook  → kind='playbook'
   opsanalysis/services/sync.py:          ssh_exec      → kind 由命令形态判定
-新增执行通道时必须同样接入，否则又会出现"任务没有日志"。
+  serverops/services/runner.py 与 linkboard/services/probe.py 经 ssh_exec 走同一条通道。
 """
 import logging
 import re
@@ -71,8 +71,9 @@ def guess_module(command='', subdir='', playbook=''):
     """尽力判定来源模块，仅用于日志页按模块筛选。
 
     playbook 名/命令里的脚本名前缀最可靠（av_* / ops_* 是各模块自己的命名约定）；
-    退化到 subdir 关键字；再退化到 firewall（ansible 目录默认归它）。
+    退化到 subdir 关键字；再退化到主机清单（默认目录下只剩主机同步 playbook）。
     这是"分类标签"不是安全边界：判错了顶多筛选不便，不影响执行与鉴权。
+    历史行里仍有 module='firewall'（防火墙模块 2026-12 下线前的留痕），原样保留。
     """
     for text in (playbook, command):
         for m in re.finditer(r'\b(av|ops)_[a-z0-9_]+\.(?:yml|yaml|py|ps1)\b',
@@ -84,7 +85,7 @@ def guess_module(command='', subdir='', playbook=''):
             return 'opsanalysis'
         if 'antivirus' in s:
             return 'antivirus'
-    return 'firewall'
+    return 'host'
 
 
 def record(command, rc=None, status='success', stdout='', stderr='',
@@ -130,7 +131,7 @@ def record(command, rc=None, status='success', stdout='', stderr='',
         logger.warning('执行留痕写入失败（忽略，不影响主流程）: %s', exc)
 
 
-def log_sync(target, uploaded=None, error='', duration_ms=0, module='firewall',
+def log_sync(target, uploaded=None, error='', duration_ms=0, module='host',
              base=''):
     """SFTP 脚本同步的留痕。
 

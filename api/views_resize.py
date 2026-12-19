@@ -1,4 +1,4 @@
-"""磁盘扩容 API（阶段二）+ 平台自助子功能 API（收尾阶段：域名/授权/信任站点/变更）。
+"""磁盘扩容 API（阶段二）+ 平台自助子功能 API（收尾阶段：域名/授权/变更）。
 
 逐条镜像 resize/views.py 的服务端逻辑：
 
@@ -6,7 +6,8 @@
 - 快照拦截不落库；<200GB 且存储足（含 100GB 预留）自动批准并派发，否则转人工；
 - 审批/驳回的状态迁移与旧 admin_approve/admin_reject 完全一致；
 - 历史可见性：管理员全量，普通用户只看自己；
-- 域名一律人工审批；授权/信任站点提交即执行；变更登记默认同意（级别由模型自动判定）。
+- 域名一律人工审批；授权提交即执行；变更登记默认同意（级别由模型自动判定）。
+  受信任站点接口已随功能下线（2026-12）删除。
 
 不在这里复写 vCenter 查询/审批阈值——阈值用 vc_service 的常量，唯一口径。
 """
@@ -19,7 +20,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from resize.models import (
-    ChangeRecord, DiskResizeTask, DomainTask, ServerAuthTask, TrustSiteTask,
+    ChangeRecord, DiskResizeTask, DomainTask, ServerAuthTask,
     AUTO_APPROVE_MAX_ADD_GB,
 )
 from resize.sso_utils import admin_required, get_sso_username, is_admin, sso_required
@@ -405,7 +406,7 @@ def domain_reject(request, task_id):
     return Response({'ok': True, 'data': _domain_row(t, full=True)})
 
 
-# ================================================================= 服务器授权 / 受信任站点
+# ================================================================= 服务器授权
 
 def _simple_row(t):
     return {
@@ -472,40 +473,6 @@ def serverauth_submit(request):
         execute_server_auth_task.delay(t.id)
     except Exception:
         logger.exception('任务队列不可用: server_auth %s', t.id)
-        t.status = 'failed'
-        t.result = '任务队列不可用，请联系管理员'
-        t.save(update_fields=['status', 'result'])
-        return Response({'ok': False, 'error': '任务队列不可用，请联系管理员'}, status=502)
-    return Response({'ok': True, 'data': _simple_row(t)})
-
-
-@api_view(['GET'])
-@sso_required
-def trustsite_list(request):
-    return _generic_list(request, TrustSiteTask)
-
-
-@api_view(['POST'])
-@sso_required
-def trustsite_submit(request):
-    """提交即执行：WinRM 到 GPO 服务器更新受信任站点组策略。"""
-    data = request.data if hasattr(request, 'data') else {}
-    domain = str(data.get('domain') or '').strip()
-    reason = str(data.get('reason') or '').strip()
-    if not domain or '.' not in domain:
-        return Response({'ok': False, 'error': '无效的域名格式'}, status=400)
-    if not reason:
-        return Response({'ok': False, 'error': '请填写申请原因'}, status=400)
-    t = TrustSiteTask.objects.create(
-        applicant=get_sso_username(request), domain=domain, reason=reason,
-        approval_status='auto_approved', approved_by='system',
-        approved_at=timezone.now(), status='pending',
-    )
-    from resize.tasks import execute_trust_site_task
-    try:
-        execute_trust_site_task.delay(t.id)
-    except Exception:
-        logger.exception('任务队列不可用: trust_site %s', t.id)
         t.status = 'failed'
         t.result = '任务队列不可用，请联系管理员'
         t.save(update_fields=['status', 'result'])

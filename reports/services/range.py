@@ -9,13 +9,13 @@
     **对字段加了索引也用不上**（函数包裹了列）。仓库现有代码这么写是在
     留痕页那种小结果集上，无所谓；报表要跨一年扫事件表，必须走 datetime 区间
     才能吃到 created_at / detected_at 的 db_index。故 metrics 一律优先用
-    time_filter，date_filter 只留给 DateField 本身（如 DailyFirewallStat.date）。
+    time_filter，date_filter 只留给真正的 DateField 列。
 
 字段名陷阱必须显式传参，Range 不猜：
   resize 系模型是 `create_time`（resize/models.py:116/206 等），其余 app 是
   `created_at`；ChangeRecord 的业务时间是 `implement_time`(:463)；
-  AvDetection 用 `detected_at`(:43)；FirewallEvent 有业务 `timestamp`(:32)
-  与入库 `created_at`(:45) 两个时间，口径不同，由各 block 自己声明用哪个。
+  AvDetection 用 `detected_at`(:43)。业务时间与入库时间口径不同，
+  由各 block 自己声明用哪个。
 """
 from datetime import date as _date, datetime, time as _time, timedelta
 from typing import NamedTuple
@@ -65,11 +65,10 @@ class Range(NamedTuple):
         return {f'{field}__gte': self.start_dt, f'{field}__lt': self.end_dt}
 
     def date_filter(self, field='created_at'):
-        """给**真正的 DateField** 用的闭区间（firewall.DailyFirewallStat.date）。
+        """给**真正的 DateField** 用的闭区间。
 
         这里刻意不写成 `field__date__gte`：对 DateField 再加一次 `__date` 截断，
-        MySQL 会翻译成 `DATE(`date`) >= ...`，函数包裹列之后该列的索引
-        （DailyFirewallStat 上那个 `models.Index(fields=['date'])`）就用不上了，
+        MySQL 会翻译成 `DATE(`date`) >= ...`，函数包裹列之后该列的索引就用不上，
         而且语义完全没变。日期列直接和 date 比较即可。
         datetime 列请用 time_filter，两者不能混。
         """

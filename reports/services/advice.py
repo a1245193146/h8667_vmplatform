@@ -12,8 +12,10 @@
 每条建议必须带 `basis`：它由哪几个数触发。没有出处的建议在这份报表里不配存在。
 文案里只出现我们自己写的词与数字，绝不拼数据库字段（IP、主机名、威胁名都不进
 建议正文——那些在各模块自己的 TOP 榜里呈现，受 report.ALLOW_DETAIL_IPS 开关管）。
+
+建议编号一经发出就不复用：A01、A04、A05、A06、A19 随防火墙模块下线（2026-12）停用，
+新建议从 A28 起编，这样同一编号在历期 PDF 里指向的始终是同一件事。
 """
-from firewall.serializers import EXPIRING_DAYS
 
 from . import agg
 
@@ -30,14 +32,7 @@ def _a(id_, sev, dim, title, action, basis):
 
 
 # --------------------------------------------------------------------------- 安全类
-def r_unprotected(n, ctx=None):
-    if n['fw_host_enabled'] and n['fw_unprotected']:
-        return [_a('A01', '高', '安全防护', '补齐主机防火墙防护面',
-                   '对未处于全部开启状态的主机分批开启域防火墙（先办公网、再业务网），'
-                   '开启前先确认已有放行规则，避免把自己关在门外。',
-                   '%d / %d 台纳入管理主机未全部开启' % (
-                       n['fw_unprotected'], n['fw_host_enabled']))]
-    return []
+# A01"补齐主机防火墙防护面"随防火墙模块下线（2026-12）停用。
 
 
 def r_av_cover(n, ctx=None):
@@ -60,34 +55,8 @@ def r_avc_failed(n, ctx=None):
     return []
 
 
-def r_overdue_rules(n, ctx=None):
-    if n['rule_overdue']:
-        return [_a('A04', '高', '安全防护', '回收已过期仍生效的临时规则',
-                   '临时规则的到期时间是申请时约定的，过期还生效说明回收任务没跑到'
-                   '或人工改过；先核对 AUTO-ITOPS 前缀条目再删除，非本系统创建的规则'
-                   '一律不动。',
-                   '%d 条已过期仍为生效中（存量 %d 条）' % (
-                       n['rule_overdue'], n['rule_total']))]
-    return []
-
-
-def r_expiring_rules(n, ctx=None):
-    if n['rule_expiring']:
-        return [_a('A05', '中', '安全防护', '在到期前确认临期规则是否续用',
-                   '逐条与申请人确认是否仍需要；需要续用的走变更，不需要的等到期自动回收，'
-                   '不要临时改成"永久"。',
-                   '按区间结束时点判定，%d 天内到期的规则 %d 条（到期窗口口径同防火墙看板）' % (
-                       EXPIRING_DAYS, n['rule_expiring']))]
-    return []
-
-
-def r_sensitive_out(n, ctx=None):
-    if n['comm_sensitive']:
-        return [_a('A06', '高', '安全防护', '收口敏感端口的对外通信',
-                   '对 3389/445/135/22 一类端口的跨网段外联逐条确认业务归属；'
-                   '确认非必要的，按最小化原则改为本机白名单或加跳板。',
-                   '%d 条对外通信关系命中敏感端口清单' % n['comm_sensitive'])]
-    return []
+# A04"回收已过期仍生效的临时规则"、A05"确认临期规则是否续用"、
+# A06"收口敏感端口的对外通信"随防火墙模块下线（2026-12）停用。
 
 
 def r_unreviewed(n, ctx=None):
@@ -120,14 +89,23 @@ def r_restore_audit(n, ctx=None):
     return []
 
 
+def r_no_sample(n, ctx=None):
+    if n['av_confirmed_unavailable']:
+        return [_a('A28', '中', '安全防护', '补齐确认恶意样本的留存',
+                   '原文件不可得意味着事后无法做样本分析与同源排查；'
+                   '对仍在线的文件及时执行"隔离留存"，并核对留存目录是否可写、容量是否足够。',
+                   '本期确认恶意 %d 条，其中 %d 条原文件不可得' % (
+                       n['av_confirmed'], n['av_confirmed_unavailable']))]
+    return []
+
+
 # --------------------------------------------------------------------------- 稳定性类
 def r_fault_rate(n, ctx=None):
     if n['fault_rate'] is None or n['fault_rate'] < 5:
         return []
     top = max((n['fault_f2'], '磁盘扩容'), (n['fault_f3'], '域名配置'),
               (n['fault_f4'], '自助申请'), (n['fault_f5'], '批量命令'),
-              (n['fault_f6'], '策略下发'), (n['fault_f7'], '运维分析'),
-              (n['fault_f8'], '安全操作'))
+              (n['fault_f7'], '运维分析'), (n['fault_f8'], '安全操作'))
     return [_a('A10', '高' if n['fault_rate'] >= 10 else '中', '稳定性',
                '压降业务动作故障率',
                '先按 F 系列定位占比最高的一族，取该族最近一次失败任务的留痕看错误原文；'
@@ -209,20 +187,14 @@ def r_probe_stalled(n, ctx=None):
 
 # --------------------------------------------------------------------------- 成效类
 def r_backlog(n, ctx=None):
-    backlog = n['resize_backlog'] + n['fwr_pending']
-    out = []
+    backlog = n['resize_backlog']
     if backlog:
-        out.append(_a('A18', '中', '运维成效', '清掉待办积压',
-                      '待审批/待执行的申请停在队列里不会自己消失；'
-                      '确认是等人还是等系统，系统侧卡住要看对应任务是否根本没被派发。',
-                      '期末待办 %d 件（磁盘扩容 %d 件、策略申请 %d 件）' % (
-                          backlog, n['resize_backlog'], n['fwr_pending'])))
-    if n['rule_pending']:
-        out.append(_a('A19', '中', '运维成效', '部署待下发的防火墙规则',
-                      '规则表里的"待部署"是存量：申请已批但没落到主机防火墙，'
-                      '等于放行还没生效。',
-                      '待部署规则 %d 条 / 存量 %d 条' % (n['rule_pending'], n['rule_total'])))
-    return out
+        return [_a('A18', '中', '运维成效', '清掉待办积压',
+                   '待审批/待执行的申请停在队列里不会自己消失；'
+                   '确认是等人还是等系统，系统侧卡住要看对应任务是否根本没被派发。',
+                   '期末待办 %d 件（磁盘扩容申请，受理后尚未执行完毕）' % backlog)]
+    # A19"部署待下发的防火墙规则"随防火墙模块下线（2026-12）停用。
+    return []
 
 
 def r_capacity(n, ctx=None):
@@ -296,10 +268,10 @@ def r_changes(n, ctx=None):
     return []
 
 
-BUILDERS = (r_unprotected, r_av_cover, r_avc_failed, r_overdue_rules, r_expiring_rules,
-            r_sensitive_out, r_unreviewed, r_confirmed, r_restore_audit, r_fault_rate,
-            r_channel, r_exec_timeout, r_availability, r_probe_stalled, r_backlog,
-            r_capacity, r_timeliness, r_changes, r_credibility)
+BUILDERS = (r_av_cover, r_avc_failed, r_no_sample, r_unreviewed, r_confirmed,
+            r_restore_audit, r_fault_rate, r_channel, r_exec_timeout, r_availability,
+            r_probe_stalled, r_backlog, r_capacity, r_timeliness, r_changes,
+            r_credibility)
 
 
 def build(merged, score=None):

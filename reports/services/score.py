@@ -7,9 +7,13 @@
 
 四个维度刻意互不重叠，避免同一件事扣两次：
   运维成效 40 —— 活干完没有、及时不及时（待办积压、复核时滞、容量兜底）
-  安全防护 35 —— 防护面与暴露面（未防护主机、策略卫生、敏感外联、采集覆盖）
+  安全防护 35 —— 病毒防护面（采集覆盖、采集健康、确认恶意、样本留存）
   稳定性  15 —— 业务故障率、链路可用率、探测执行质量
   数据可信度 10 —— "有没有资格被打分"本身
+
+2026-12 口径变更（report.VERSION 随之 +1）：防火墙管理模块下线，"安全防护"维度
+原来的防火墙防护面 / 策略卫生 / 对外暴露面三项（共 28 分）失去数据来源，改为考核
+病毒防护面。v1 与 v2 的分数不可直接比较，环比只比 numbers 里的同口径指标。
 
 为什么用减分制而不是加分制：加分制会让"没数据"悄悄变成"没扣分=满分"，
 而内网里最危险的一份报表恰恰是"什么都没采到，所以各项满分"。这里用两条硬规则堵住：
@@ -74,9 +78,8 @@ def _under(value, bands, worst):
 # ----------------------------------------------------------------------- 运维成效 40
 def e_backlog(n, ctx=None):
     """申请类待办积压占比。驳回不计入待办——那是把关成功，不是活没干完。"""
-    accepted = sum(n[k] for k in ('resize_accepted', 'fwr_accepted', 'auth_accepted',
-                                  'trust_accepted', 'domain_new'))
-    backlog = n['resize_backlog'] + n['fwr_pending']
+    accepted = sum(n[k] for k in ('resize_accepted', 'auth_accepted', 'domain_new'))
+    backlog = n['resize_backlog']
     pct = _pct(backlog, accepted)
     if not accepted:
         # 本期一件都没受理，但期末却有积压：那些是往期滚下来的，照样要罚
@@ -119,43 +122,49 @@ def e_capacity(n, ctx=None):
 
 
 # ------------------------------------------------------------------------- 安全防护 35
-def s_unprotected(n, ctx=None):
-    if n['fw_host_enabled'] <= 0:
-        return None, '没有纳入管理的防火墙主机，防护面无从计算'
-    pct = _pct(n['fw_unprotected'], n['fw_host_enabled'])
-    return _band(pct, ((30, 12), (10, 7), (1, 3)), 0), \
-        '%d / %d 台纳入管理主机未处于全部开启状态' % (
-            n['fw_unprotected'], n['fw_host_enabled'])
-
-
-def s_rule_hygiene(n, ctx=None):
-    if n['rule_total'] <= 0:
-        return None, '规则表本期没有存量，策略卫生无从计算'
-    stale = n['rule_overdue'] + n['rule_expiring']
-    pct = _pct(stale, n['rule_total'])
-    return _band(pct, ((30, 8), (15, 6), (5, 3)), 0), \
-        '已过期仍生效 %d 条 + 临近到期 %d 条 / 存量 %d 条（%s%%）' % (
-            n['rule_overdue'], n['rule_expiring'], n['rule_total'], pct)
-
-
-def s_exposure(n, ctx=None):
-    if n['comm_total'] <= 0:
-        return None, '本期没有采集到对外通信关系，暴露面无从计算'
-    risk = n['comm_sensitive'] + n['comm_unknown_app']
-    pct = _pct(risk, n['comm_total'])
-    return _band(pct, ((40, 8), (20, 6), (1, 3)), 0), \
-        '敏感端口外联 %d 条 + 归属不明 %d 条 / 对外通信关系 %d 条（%s%%）' % (
-            n['comm_sensitive'], n['comm_unknown_app'], n['comm_total'], pct)
-
-
+# 2026-12 起本维度只考核病毒防护面（防火墙数据已无来源），四项互不重叠：
+#   覆盖     —— 有多少主机在监控之内。没覆盖的机器，"无感染"不成立。
+#   健康     —— 被监控的机器采集是否真的在跑，决定检出数据可不可信。
+#   确认恶意 —— 防护被突破的事实。与环境相关、不全是运维的功过，但必须计分。
+#   样本     —— 确认恶意的样本还在不在，决定事后追溯与同源排查有没有依据。
+# 复核及时率 / 最长未复核等待归"运维成效"维度，这里不重复考核。
 def s_coverage(n, ctx=None):
     """采集覆盖率不足扣的是"安全态势有盲区"，与"检出了多少病毒"是两件事。"""
     if n['host_enabled'] <= 0:
         return None, '没有纳入管理的主机，覆盖率无从计算'
     pct = n['av_cover']
-    return _band(pct, ((95, 0), (80, 2), (60, 5)), 7), \
+    return _band(pct, ((95, 0), (80, 3), (60, 6)), 10), \
         '病毒检测采集覆盖 %d / %d 台（%s%%），未覆盖主机的"无感染"不成立' % (
             n['av_tracked'], n['host_enabled'], pct)
+
+
+def s_collect_health(n, ctx=None):
+    """最近一次采集失败的主机占比：它们贡献的"无检出"不可信。"""
+    if not n['avc_tracked']:
+        return None, '没有任何主机建立病毒采集水位，采集健康无从计算'
+    pct = _pct(n['avc_failed'], n['avc_tracked'])
+    return _band(pct, ((30, 8), (10, 4), (1, 2)), 0), \
+        '%d / %d 台主机最近一次采集失败/不可达/解析失败（%s%%）' % (
+            n['avc_failed'], n['avc_tracked'], pct)
+
+
+def s_confirmed(n, ctx=None):
+    """本期确认恶意的样本条数，按条数分档。本期无检出按 0 条计（覆盖与健康另有两项把关）。"""
+    confirmed = n['av_confirmed']
+    penalty = 9 if confirmed >= 10 else 6 if confirmed >= 3 else 2 if confirmed >= 1 else 0
+    return penalty, '本期确认恶意样本 %d 条（检出 %d 条，其中 %d 条仍待复核）' % (
+        confirmed, n['av_total'], n['av_unreviewed'])
+
+
+def s_no_sample(n, ctx=None):
+    """确认恶意却拿不到样本的占比：没有样本就无法做同源分析与取证。"""
+    confirmed = n['av_confirmed']
+    if not confirmed:
+        return 0, '本期无确认恶意样本，样本留存不适用'
+    lost = n['av_confirmed_unavailable']
+    pct = _pct(lost, confirmed)
+    return _band(pct, ((50, 8), (20, 4), (1, 1)), 0), \
+        '确认恶意 %d 条中 %d 条原文件不可得（%s%%）' % (confirmed, lost, pct)
 
 
 # ---------------------------------------------------------------------------- 稳定性 15
@@ -218,14 +227,14 @@ RULES = {
     # 这个区分很重要：只有一张空表时，"积压 0 件、故障 0 次、覆盖率 100%"
     # 三句话听起来完全一样，但对领导的含义相反。块的 available 是唯一能分辨它们的信息。
     'ops_effect': ((e_backlog, 12, '申请待办积压',
-                   ('disk_resize', 'rule_requests', 'access', 'domain')),
+                   ('disk_resize', 'access', 'domain')),
                   (e_review_timely, 10, '检出复核及时率', ('detections',)),
                   (e_review_wait, 8, '最长未复核等待', ('detections',)),
                   (e_capacity, 10, '存储容量兜底', ('disk_resize',))),
-    'security': ((s_unprotected, 12, '主机防火墙防护面', ('firewall_posture',)),
-                 (s_rule_hygiene, 8, '策略卫生', ('rules',)),
-                 (s_exposure, 8, '对外通信暴露面', ('exposure',)),
-                 (s_coverage, 7, '安全采集覆盖', ('coverage', 'collect'))),
+    'security': ((s_coverage, 10, '病毒采集覆盖', ('coverage', 'collect')),
+                 (s_collect_health, 8, '病毒采集健康', ('collect',)),
+                 (s_confirmed, 9, '确认恶意样本', ('detections',)),
+                 (s_no_sample, 8, '确认恶意样本留存', ('detections',))),
     'stability': ((t_fault_rate, 7, '业务动作故障率', ('faults',)),
                   (t_availability, 5, '链路可用率', ('availability',)),
                   (t_probe_quality, 3, '探测执行质量', ('availability',))),

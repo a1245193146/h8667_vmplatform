@@ -122,24 +122,7 @@ urlpatterns = [
         name='server_auth_detail'
     ),
 
-    # 设置受信任站点（无需审批）
-    path(
-        'trustsite/',
-        views.trust_site_submit,
-        name='trust_site_submit'
-    ),
-
-    path(
-        'trustsite/history/',
-        views.trust_site_history,
-        name='trust_site_history'
-    ),
-
-    path(
-        'trustsite/detail/<int:task_id>/',
-        views.trust_site_detail,
-        name='trust_site_detail'
-    ),
+    # 受信任站点设置已下线（2026-12）：trustsite/ 三条路由删除，旧地址返回 404。
 
     # 变更管理（登记即同意，全员可查）
     path(

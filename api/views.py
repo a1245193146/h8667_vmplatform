@@ -20,6 +20,24 @@ from resize.sso_utils import get_sso_user, get_sso_username, is_admin, sso_requi
 logger = logging.getLogger(__name__)
 
 
+def page_data(qs, request, serializer=None, page_size=20, default_order='-id'):
+    """列表接口统一分页：返回 {items,total,page,page_size}，由调用方装进 {ok, data}。
+
+    qs 自带排序就按它的排，否则按 default_order。各列表接口都应走这里而不是手写切片：
+    手写的分页已经出过一次 `page_size * page_size`（第 2 页起数据错位）的事故。
+    """
+    if not qs.query.order_by:
+        qs = qs.order_by(default_order)
+    try:
+        page_no = max(1, int(request.GET.get('page', 1)))
+    except (TypeError, ValueError):
+        page_no = 1
+    total = qs.count()
+    rows = list(qs[(page_no - 1) * page_size: page_no * page_size])
+    return {'items': [serializer(r) for r in rows] if serializer else rows,
+            'total': total, 'page': page_no, 'page_size': page_size}
+
+
 @api_view(['GET'])
 @sso_required
 def me(request):

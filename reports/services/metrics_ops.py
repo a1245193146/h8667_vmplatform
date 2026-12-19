@@ -6,18 +6,20 @@
                              add_size(:66) datastore_free_gb(:61)
   resize.DomainTask          create_time(:206) finish_time(:210) domain unique(:146)
   resize.ServerAuthTask      create_time(:285) finish_time(:289)
-  resize.TrustSiteTask       create_time(:362) finish_time(:366)
   resize.ChangeRecord        implement_time(:463) level(:433) change_type(:410)
-  firewall.FirewallRuleRequest created_at(:117) status(:108)
   firewall.AnsibleTaskRecord   created_at(:137) status(:133)
   serverops.ServerOpsJob       created_at(:85) tier(:44) ok_count/failed_count/...
   opsanalysis.AnalysisTask     created_at(:161) kind(:140) status(:153)
   opsanalysis.LlmAnalysisRecord created_at(:265) status(:241)
-  分母：firewall.FirewallHost、opsanalysis.ServiceRegistry、antivirus.AvCollectState
+  分母：firewall.FirewallHost（主机清单）、opsanalysis.ServiceRegistry、antivirus.AvCollectState
 
 **不 import domain.models.DomainTask**：那是 domain app 的死表，平台现行入口是
 resize.DomainTask。把死表算进来，报表会凭空多出一批用户在页面上根本看不到的
 历史任务，"报表和页面数字不一样"是最难解释的报表事故。
+
+同样刻意不读的两张"下线存档表"（2026-12 下线，表按运维决定暂留库里）：
+resize.TrustSiteTask（受信任站点）与 firewall.FirewallRuleRequest（防火墙策略申请）。
+把它们算进来，报表里同样会出现一批页面上再也看不到的任务。
 
 三条贯穿全文件的口径纪律：
 
@@ -36,20 +38,17 @@ series/top 只画给图表，三者改了都不会影响评分。
 from django.db.models import Min, Sum
 
 from antivirus.models import AvCollectState
-from firewall.models import (AnsibleTaskRecord, FirewallHost,
-                             FirewallRuleRequest)
+from firewall.models import AnsibleTaskRecord, FirewallHost
 from opsanalysis.models import AnalysisTask, LlmAnalysisRecord, ServiceRegistry
 from resize.models import (CHANGE_TYPE_CHOICES, LEVEL_CHOICES,
                            ChangeRecord, DiskResizeTask, DomainTask,
-                           ServerAuthTask, TrustSiteTask)
+                           ServerAuthTask)
 from serverops.models import ServerOpsJob
 
 from . import agg
 
-# Ansible 下发任务的故障口径，与 firewall/serializers.py:143 逐字一致
-# （timeout 也算故障：它意味着我们不知道命令在机器上干了什么）。
-# 看板用 `status__in=('failed','timeout')` 出"失败"这一个数，报表若自己另算一套，
-# 领导手上那份 PDF 和日常看板就会对不上。metrics_stability 的 F1 直接复用本常量。
+# Ansible 下发任务的故障口径：timeout 也算故障，它意味着我们不知道命令在机器上
+# 干了什么。全平台只有这一处定义，metrics_stability 的 F1 直接复用本常量。
 ANSIBLE_FAULTS = ('failed', 'timeout')
 ANSIBLE_RUNNING = ('pending', 'running')
 
@@ -178,37 +177,32 @@ def domain_config(r):
 
 # --------------------------------------------------------------------------- 免审批的自助变更
 def access_requests(r):
-    """服务器授权登录 / 受信任站点：提交即自动执行，无人工审批环节。
+    """服务器授权登录：提交即自动执行，无人工审批环节。
 
-    两个模型的状态机里没有 rejected（ServerAuthTask/TrustSiteTask 的
-    approval_status 只有 auto_approved），所以这块只有受理与执行两类数。
+    模型的状态机里没有 rejected（ServerAuthTask 的 approval_status 只有
+    auto_approved），所以这块只有受理与执行两类数。
+
+    受信任站点设置功能已于 2026-12 下线，其历史任务（表暂留）不再纳入本块；
+    因此 F4"自助申请执行失败"从本期起只含服务器授权登录一类。
     """
-    gaps = []
-    items = []
-    numbers = {}
-    for model, slug, title in ((ServerAuthTask, 'auth', '服务器授权登录'),
-                                (TrustSiteTask, 'trust', '受信任站点')):
-        new = model.objects.filter(**r.time_filter('create_time'))
-        done = model.objects.filter(**r.time_filter('finish_time'))
-        accepted = new.count()
-        st = agg.counts_by(done, 'status')
-        success, failed = st.get('success', 0), st.get('failed', 0)
-        numbers['%s_accepted' % slug] = accepted
-        numbers['%s_success' % slug] = success
-        numbers['%s_failed' % slug] = failed
-        items += [
-            agg.item('%s_accepted' % slug, '%s受理' % title, accepted, '件'),
-            agg.item('%s_success' % slug, '%s成功' % title, success, '件'),
-            agg.item('%s_failed' % slug, '%s失败' % title, failed, '件',
-                     '按完成时间统计'),
-        ]
-    if numbers['auth_failed'] + numbers['trust_failed']:
+    new = ServerAuthTask.objects.filter(**r.time_filter('create_time'))
+    done = ServerAuthTask.objects.filter(**r.time_filter('finish_time'))
+    accepted = new.count()
+    st = agg.counts_by(done, 'status')
+    success, failed = st.get('success', 0), st.get('failed', 0)
+    numbers = {'auth_accepted': accepted, 'auth_success': success, 'auth_failed': failed}
+    gaps = ['受信任站点功能已下线（2026-12），其历史任务不再纳入本块。']
+    if failed:
         gaps.append('免审批自助类任务的失败同样计入稳定性故障口径（F 系列），'
                     '本块只呈现数量，不重复扣分。')
+    items = [
+        agg.item('auth_accepted', '服务器授权登录受理', accepted, '件'),
+        agg.item('auth_success', '服务器授权登录成功', success, '件'),
+        agg.item('auth_failed', '服务器授权登录失败', failed, '件', '按完成时间统计'),
+    ]
     return agg.block('access', '自助申请类变更', items, numbers,
-               gaps=gaps,
-               available=(numbers['auth_accepted'] + numbers['trust_accepted']
-                          + numbers['auth_success'] + numbers['trust_success']) > 0)
+                     gaps=gaps,
+                     available=(accepted + success + failed) > 0)
 
 
 # --------------------------------------------------------------------------- 变更管理
@@ -257,44 +251,8 @@ def changes(r):
                gaps=gaps, available=total_n > 0)
 
 
-# --------------------------------------------------------------------------- 防火墙规则申请
-def rule_requests(r):
-    """防火墙策略申请：审批工作量与放行占比（下发失败留给稳定性块）。"""
-    qs = FirewallRuleRequest.objects.filter(**r.time_filter('created_at'))
-    st = agg.counts_by(qs, 'status')
-    accepted = agg.total(st)
-    approved = st.get('approved', 0)
-    deployed = st.get('deployed', 0)
-    rejected = st.get('rejected', 0)
-    pending = st.get('pending', 0)
-    failed = st.get('deploy_failed', 0)
-    decisions = approved + deployed + rejected
-    gaps = ['本块按申请时间统计：一条本期下发失败的申请，若受理在上期，'
-            '会计入上期而不是本期。审计口径以申请时间为准，不做跨期挪动。']
-    buckets, notes = agg.series_from_datetime(r, qs, 'created_at',
-                                              group_field='status')
-    gaps += notes
-    items = [
-        agg.item('fwr_accepted', '策略申请受理', accepted, '件'),
-        agg.item('fwr_deployed', '已下发', deployed, '件'),
-        agg.item('fwr_approved', '已批准待下发', approved, '件'),
-        agg.item('fwr_rejected', '驳回', rejected, '件', '不计入故障'),
-        agg.item('fwr_pending', '仍在审核', pending, '件', '截止生成时点的积压'),
-        agg.item('fwr_refuse_rate', '驳回率', agg.rate(rejected, decisions), '%',
-                 '分母=已决申请（批准+已下发+驳回）=%d 件' % decisions),
-    ]
-    return agg.block(
-        'rule_requests', '防火墙策略申请', items,
-        {'fwr_accepted': accepted, 'fwr_deployed': deployed,
-         'fwr_approved': approved, 'fwr_rejected': rejected,
-         'fwr_pending': pending,
-         # 下发失败是故障，但归属稳定性块的 F 系列，这里只提供数值不重复扣分：
-         # 两个块都从同一 queryset 的同一状态取数，不存在两套口径。
-         'fwr_deploy_failed': failed},
-        series={'daily': {'unit': '件', 'buckets': buckets,
-                          'value_labels': dict(
-                              FirewallRuleRequest._meta.get_field('status').choices)}},
-        gaps=gaps, available=accepted > 0)
+# "防火墙策略申请"块已随防火墙模块下线（2026-12）删除。
+# 变更登记里的"防火墙策略调整"是另一回事：那是人工登记的变更类型，保留。
 
 
 # --------------------------------------------------------------------------- 自动化下发工作量
@@ -349,7 +307,7 @@ def execution(r):
         agg.item('ans_total', 'Ansible 下发任务', ans_total, '次'),
         agg.item('ans_success', '其中成功', ans_success, '次'),
         agg.item('ans_failed', '其中失败/超时', ans_failed, '次',
-                 '口径同防火墙看板：failed+timeout'),
+                 'failed+timeout：超时意味着不知道命令在机器上干了什么'),
         agg.item('ans_rate', '下发成功率', agg.rate(ans_success, ans_total), '%',
                  '分母=本期全部下发任务 %d 个' % ans_total),
         agg.item('job_total', '批量命令任务', job_total, '个'),
@@ -442,9 +400,8 @@ def coverage(r):
     hosts = FirewallHost.objects.all()
     host_total = hosts.count()
     host_enabled = hosts.filter(enabled=True).count()
-    # "区间内已采集"= 最近一次采集时间落在统计区间里，口径与区间本身一致，
-    # 不用防火墙看板的"1 小时内"（那是实时页的告警阈值，放进月报会天天是陈旧）。
-    collected = hosts.filter(**r.time_filter('last_collection_time')).count()
+    # 这里不再统计"区间内已采集主机"：主机的最近采集时间原先由防火墙状态采集维护，
+    # 防火墙模块 2026-12 下线后该字段停更，拿它算覆盖率会永远得到一个假的低数。
     svc = agg.counts_by(ServiceRegistry.objects.all(), 'status')
     svc_total = agg.total(svc)
     av_tracked = AvCollectState.objects.count()
@@ -460,8 +417,6 @@ def coverage(r):
     items = [
         agg.item('host_total', '纳管主机总数', host_total, '台'),
         agg.item('host_enabled', '纳入管理', host_enabled, '台'),
-        agg.item('host_collected', '区间内已采集', collected, '台',
-                 '最近采集时间落在本区间内'),
         agg.item('svc_confirmed', '服务关联已确认', svc.get('confirmed', 0), '条'),
         agg.item('svc_candidate', '待确认', svc.get('candidate', 0), '条'),
         agg.item('av_tracked', '病毒采集覆盖', av_tracked, '台'),
@@ -470,14 +425,14 @@ def coverage(r):
     ]
     return agg.block('coverage', '数据覆盖面', items,
                {'host_total': host_total, 'host_enabled': host_enabled,
-                'host_collected': collected, 'svc_confirmed': svc.get('confirmed', 0),
+                'svc_confirmed': svc.get('confirmed', 0),
                 'svc_candidate': svc.get('candidate', 0),
                 'av_tracked': av_tracked, 'av_cover': agg.rate(av_tracked, host_enabled)},
                gaps=gaps, available=host_total > 0)
 
 
 BUILDERS = (disk_resize, domain_config, access_requests, changes,
-            rule_requests, execution, analysis, coverage)
+            execution, analysis, coverage)
 
 
 def build(r):

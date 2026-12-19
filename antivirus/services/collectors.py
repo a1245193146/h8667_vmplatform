@@ -43,7 +43,7 @@ def is_av_collect_enabled(host) -> bool:
 
 
 def get_av_collect_host_ids() -> list:
-    """允许采集的主机 id：防火墙侧 enabled 且 IP 命中 AV_COLLECT_HOST_IPS。"""
+    """允许采集的主机 id：主机清单里 enabled 且 IP 命中 AV_COLLECT_HOST_IPS。"""
     allowed = _allowed_av_ips()
     if not allowed:
         return []

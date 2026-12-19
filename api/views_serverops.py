@@ -81,8 +81,8 @@ def console_bootstrap(request):
 def hosts_linux(request):
     """补齐 Linux 主机清单（异步调用，不阻塞首屏）。
 
-    背景：主机多选的默认选项来自 FirewallHost 资产表，而防火墙模块只管
-    Windows——Linux 机器全部只存在于控制机的另一个 inventory 配置文件里，
+    背景：主机多选的默认选项来自 FirewallHost 主机资产表，而 inventory 同步只收
+    `[windows]` 组——Linux 机器全部只存在于控制机的另一个 inventory 配置文件里，
     不补这一腿，选择框就永远只显示 Windows。首次调用要 SSH 到控制机读
     inventory（进程内缓存，之后零开销），故独立成端点由前端挂载后异步拉取。
     """

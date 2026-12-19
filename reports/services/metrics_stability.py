@@ -7,7 +7,11 @@
 宁可生成失败也不猜一个。
 
 F1 单列、不进业务故障合计：Ansible 下发故障是**通道层**故障，域名配置失败、
-策略下发失败往往同时也是一次 Ansible 失败，两组相加等于把同一次事故数两遍。
+自助申请失败往往同时也是一次 Ansible 失败，两组相加等于把同一次事故数两遍。
+
+2026-12 口径变更：防火墙管理与受信任站点下线，F4 从本期起只含服务器授权登录，
+F6（防火墙策略下发失败）取消。F 系列的编号不前移——fault_f7 这类键在下线前后的
+存档里含义不变，环比才对得上。
 
 探活可用率读 linkboard.ProbeRun 的聚合列而不是逐目标明细：ProbeResult 按
 RESULT_KEEP_DAYS 清理，ProbeRun 的聚合数不清，季度/年度曲线才不会断档
@@ -45,9 +49,8 @@ def faults(r, prior):
     算进分母会人为摊薄故障率，让报表好看。
     """
     need = ('resize_failed', 'resize_success', 'domain_failed', 'domain_success',
-            'auth_failed', 'auth_success', 'trust_failed', 'trust_success',
+            'auth_failed', 'auth_success',
             'job_failed', 'job_partial', 'job_total', 'job_aborted',
-            'fwr_deployed', 'fwr_deploy_failed', 'rule_deploy_failed',
             'analysis_failed', 'analysis_success', 'llm_failed', 'audit_failed',
             'ansible_failed')
     missing = [k for k in need if k not in prior]
@@ -57,23 +60,23 @@ def faults(r, prior):
 
     rows = [
         ('F1', 'Ansible 下发失败/超时', prior['ansible_failed'],
-         'status∈(failed,timeout)，按 created_at；与防火墙看板同口径', '通道层'),
+         'status∈(failed,timeout)，按 created_at', '通道层'),
         ('F2', '磁盘扩容执行失败', prior['resize_failed'],
          'DiskResizeTask.status=failed，按 create_time', '业务层'),
         ('F3', '域名配置执行失败', prior['domain_failed'],
          'DomainTask.status=failed，按 finish_time', '业务层'),
-        ('F4', '自助申请执行失败', prior['auth_failed'] + prior['trust_failed'],
-         'ServerAuthTask + TrustSiteTask，按 finish_time', '业务层'),
+        ('F4', '自助申请执行失败', prior['auth_failed'],
+         'ServerAuthTask.status=failed，按 finish_time', '业务层'),
         ('F5', '批量命令整批失败', prior['job_failed'],
          'ServerOpsJob.status=failed', '业务层'),
         ('F5b', '批量命令部分成功', prior['job_partial'],
          '逐台看确有失败，但不算整批故障', '旁证'),
-        ('F6', '防火墙策略下发失败', prior['fwr_deploy_failed'],
-         'FirewallRuleRequest.status=deploy_failed，按 created_at', '业务层'),
+        # F6"防火墙策略下发失败"随防火墙模块下线（2026-12）取消，编号留空不前移，
+        # 见模块开头的口径变更说明。
         ('F7', '运维分析任务失败', prior['analysis_failed'],
          'AnalysisTask.status=failed，按 created_at', '业务层'),
         ('F8', '安全操作失败', prior['audit_failed'],
-         '两个审计表 result=failed 之和，按 created_at', '业务层'),
+         'AvAuditLog result=failed，按 created_at', '业务层'),
         ('F9', '大模型辅助分析失败', prior['llm_failed'],
          '无执行能力，只影响一份参考意见', '旁证'),
     ]
@@ -84,22 +87,16 @@ def faults(r, prior):
     attempts = (prior['resize_success'] + prior['resize_failed']
                 + prior['domain_success'] + prior['domain_failed']
                 + prior['auth_success'] + prior['auth_failed']
-                + prior['trust_success'] + prior['trust_failed']
                 + (prior['job_total'] - prior['job_aborted'])
-                + prior['fwr_deployed'] + prior['fwr_deploy_failed']
                 + prior['analysis_success'] + prior['analysis_failed'])
-    gaps = ['F1 为底层下发通道故障，F3/F6 等业务失败往往同时也是一次 F1，'
+    gaps = ['F1 为底层下发通道故障，F3/F4 等业务失败往往同时也是一次 F1，'
             '两组数不可相加；"本期故障次数"只取业务层合计 %d 次。' % business,
             '被驳回的申请、人工中止的批量任务（aborted）均不计入故障：'
-            '那是把关和止损，不是事故。']
-    # 同一批下发失败在两张表里本就该不同（申请是事件、规则是存量），
-    # 但差得离谱说明规则状态被同步任务改写过，值得提醒人工核对。
-    if prior['rule_deploy_failed'] != prior['fwr_deploy_failed']:
-        gaps.append('规则表现存"下发失败"%d 条与本期申请表"下发失败"%d 条不一致：'
-                    '前者是期末存量，后者是按申请时间的本期事件；故障数以申请表为准。'
-                    % (prior['rule_deploy_failed'], prior['fwr_deploy_failed']))
+            '那是把关和止损，不是事故。',
+            'F6（防火墙策略下发失败）已随防火墙模块下线取消，编号留空；'
+            '受信任站点任务不再计入 F4。']
     items = [agg.item('fault_business', '本期故障次数（业务层）', business, '次',
-                      'F2+F3+F4+F5+F6+F7+F8，各族互不重叠')]
+                      'F2+F3+F4+F5+F7+F8，各族互不重叠')]
     items += [agg.item('fault_%s' % code.lower(), name, value, '次', detail)
               for code, name, value, detail, layer in rows]
     items += [

@@ -22,8 +22,9 @@ Django 解析入库 (去重: unique(host, event_hash))
    └─ 页面查库展示；留存/恢复/清理异步派发到 UNC 隔离目录
 ```
 
-模块复用防火墙（firewall）执行层：主机清单 `FirewallHost`、`run_playbook`、`parse_host_json`、`AnsibleTaskRecord`。
-PowerShell 脚本与 Ansible playbook 因此放在 `firewall/powershell/` 与 `firewall/ansible/` 目录下，与防火墙资产同级。
+模块复用 `firewall` 包里的执行层：主机清单 `FirewallHost`、`run_playbook`、`parse_host_json`、`AnsibleTaskRecord`。
+PowerShell 脚本与 Ansible playbook 因此放在 `firewall/powershell/` 与 `firewall/ansible/` 目录下。
+（防火墙管理功能已于 2026-12 下线，`firewall` 包只保留主机资产表与 Ansible 执行层，包名未改。）
 
 ---
 
@@ -56,10 +57,12 @@ Django 应用 `antivirus/`：
 
 1. 控制机上需存在仓库的 `firewall/ansible/` 与 `firewall/powershell/` 两个目录，且位于 `ANSIBLE_CONFIG['WORKDIR']`
    （默认 `/etc/ansible`）下——因为 playbook 用 `playbook_dir/../powershell` 定位脚本，命令又固定
-   `firewall/ansible/<playbook>`。发布时把上述 8 个 av 文件同步到控制机对应目录即可。
+   `firewall/ansible/<playbook>`。发布时把上述 8 个 av 文件同步到控制机对应目录即可
+   （主机清单同步用的 `firewall/ansible/sync_inventory_hosts.yml` 同理）。
 2. `INVENTORY`（默认 `hosts`）中要有 `[windows]` 组，且组内主机地址与 `FirewallHost.ip` 一致
-   （AV 用 `host.ip` 作为 `target_host`）。主机清单由防火墙模块的 `fw-sync-inventory` 任务同步，无需单独维护。
-3. 目标 Windows 机需配好 WinRM（`ansible.windows`），与防火墙模块要求一致，无新增。
+   （AV 用 `host.ip` 作为 `target_host`）。主机清单由 beat 的 `host-sync-inventory`（每日 02:00）同步，
+   无需单独维护；也可在「系统管理 → 主机清单」手动同步与启停。
+3. 目标 Windows 机需配好 WinRM（`ansible.windows`），与主机清单同步的要求一致，无新增。
 
 ---
 
@@ -76,7 +79,7 @@ Django 应用 `antivirus/`：
 
 | 配置项 | 说明 |
 |---|---|
-| `ANSIBLE_CONFIG` | 复用防火墙的 SSH 控制机配置（HOST/USERNAME/PASSWORD/WORKDIR/INVENTORY）。生产用环境变量 `VMP_ANSIBLE_USERNAME`、`VMP_ANSIBLE_PASSWORD` 覆盖 |
+| `ANSIBLE_CONFIG` | 复用 Ansible 控制机的 SSH 配置（HOST/USERNAME/PASSWORD/WORKDIR/INVENTORY）。生产用环境变量 `VMP_ANSIBLE_USERNAME`、`VMP_ANSIBLE_PASSWORD` 覆盖 |
 | `AV_QUARANTINE_ROOT` | **必填**。UNC 隔离根目录，默认空。为空则留存动作按设计失败（不静默写本地）。用同名环境变量覆盖 |
 | `AV_EVENT_LOG_NAME` / `AV_EVENT_IDS` | 仅文档参照，采集脚本内已内置同等默认值，一般不用改 |
 
@@ -125,7 +128,7 @@ celery -A h8667_vmplatform worker -l info   # 执行 av 任务
 celery -A h8667_vmplatform beat   -l info   # 定时调度 av-collect-all-hosts（每30分钟）
 ```
 
-若与防火墙模块共用同一 worker/beat 即可，无需单独进程。
+与平台其他任务共用同一 worker/beat 即可，无需单独进程。
 
 ---
 

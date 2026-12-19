@@ -7,7 +7,7 @@
 ## 项目简介
 
 面向内网环境的虚拟化运维自助平台。用户通过 Web 界面提交虚拟机磁盘扩容、
-域名配置、Windows 服务器授权登录、IE/Edge 受信任站点设置等运维申请，
+域名配置、Windows 服务器授权登录等运维申请，
 平台对接 vCenter / Ansible / AD / WinRM 自动完成执行，并内置 SSO 单点登录
 与管理员审批流程。耗时操作通过 Celery 异步执行，前端轮询任务状态。
 
@@ -20,8 +20,6 @@
    负载均衡、SSL 证书配置，管理员审批后异步执行。
 3. **服务器授权登录（server_auth）**：将域账号授权登录指定服务器
    （写入 AD userWorkstations 并加入本地管理员组），提交即自动执行。
-4. **受信任站点设置（trust_site）**：通过 WinRM 在域控上更新组策略，
-   将域名加入用户 IE/Edge 受信任站点，提交即自动执行。
 
 ## 技术栈
 
@@ -34,19 +32,22 @@
 - 认证：hpjx 内网 SSO（`hpjx.hpjx_sso`）
 - 前端：Django 模板 + 本地 Bootstrap 5（无外部 CDN，内网离线可用）
 
-## 防火墙自动化管理模块（firewall/）
+## 主机资产与 Ansible 执行（firewall/）
 
-Windows 主机防火墙"策略自动学习 + 最小权限规则 + 人工审核 + 持续监控回收"：
+`firewall/` 这个包现在只保留两样公共设施。包名、应用名、表名都没改——改名要动迁移历史，
+以及 `antivirus`、`opsanalysis` 两个应用对它的外键依赖。
 
-- **采集链**（Celery Beat 定时，页面只查库）：防火墙状态/规则/网络连接/DROP 事件，Ansible → PowerShell → 单行 JSON → 去重入库（`(host,event_hash)` 唯一 + bulk_create）
-- **进程关联**：安全事件日志 5152/5156/5157（auditpol 开启）+ pfirewall.log 偏移跟踪兜底 + 连接快照 PID→程序路径→服务名
-- **风险引擎**：低（内部IP+已识别程序+非敏感端口+重复出现）→ 自动生成 `AUTO-ITOPS-` 规则并下发；中（通用运行时/DB端口/程序不明）→ 人工审核；高（外部IP/敏感端口 135,139,445,3389,5985,5986）→ 禁止自动
-- **防自锁红线**：启用防火墙前强制先下发"仅允许 Ansible 控制机 IP 访问 WinRM 5985/5986"保护规则
-- **生命周期**：候选→审批→Ansible 下发→验证→命中监控（事件关联近似）→30天未命中/临时到期→回收候选→人工确认→删除（仅限 AUTO-ITOPS- 前缀，人工规则双重拒绝删除）
-- **看板**：ECharts 24h DROP/ALLOW 趋势、TOP 主机/端口/IP/应用、策略/任务/风险 KPI（本地 echarts.min.js，无 CDN）
-- **权限**：关防火墙/删规则/审批仅管理员（SSO 角色），全量审计日志（谁/何时/主机/操作/旧值/新值/Ansible任务ID/结果）
+- **主机资产表 `FirewallHost`**：杀毒、运维分析、链路看板、服务器运维共用的主机清单。
+  数据来源只有一个：beat 每日 02:00 从 Ansible inventory 的 `[windows]` 组同步
+  （`host-sync-inventory`）；也可在「系统管理 → 主机清单」手动同步、启用或停用某台主机。
+  在线状态由链路看板每轮探活后回写。
+- **Ansible 执行层**：`run_playbook`、`AnsibleTaskRecord`、playbook 增量同步，
+  以及 `firewall/ansible/`、`firewall/powershell/` 下的杀毒脚本（`av_*.yml`、`Av-*.ps1`）。
 
-上线步骤：`python manage.py migrate` → 重启 celery worker 与 beat → 先对 1~2 台测试主机验证采集 → 按 `FW_INTERNAL_CIDRS` 配置内网网段。详见《防火墙模块可行性分析与设计.md》。
+**防火墙管理与受信任站点功能已于 2026-12 下线**：页面、接口、8 条 `fw-*` 定时任务、
+规则下发与采集代码全部删除，旧地址（`/firewall/`、`/trustsite/`）返回 404。
+数据表按运维决定**暂不删除**（防火墙 6 张业务表 + `resize_trustsitetask`），模型类保留为占位，
+不会生成删表迁移；存档与后续清理见 MANUAL「下线功能的存档表」一节。
 
 ## 部署说明
 
@@ -135,7 +136,6 @@ python manage.py showmigrations resize
 | `VMP_ANSIBLE_USERNAME` | `ANSIBLE_CONFIG['USERNAME']` | 内网默认账号 |
 | `VMP_ANSIBLE_PASSWORD` | `ANSIBLE_CONFIG['PASSWORD']` | 内网默认密码 |
 | `VMP_AD_PASSWORD` | `AD_CONFIG['PASSWORD']` | 内网默认密码 |
-| `VMP_TRUST_SITE_PASSWORD` | `TRUST_SITE_CONFIG['PASSWORD']` | 内网默认密码 |
 | `VMP_DB_PASSWORD` | `DATABASES['default']['PASSWORD']` | 内网默认密码 |
 | `VMP_SSO_APP_SECRET` | `SSO_APP_SECRET` | 内网默认密钥 |
 | `VMP_DEV_SSO_APP_SECRET` | `DEV_SSO_APP_SECRET` | 内网默认密钥 |

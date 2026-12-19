@@ -1,8 +1,10 @@
 from django.contrib import admin
 
 from .models import (
-    ChangeRecord, DiskResizeTask, DomainTask, ServerAuthTask, TrustSiteTask,
+    ChangeRecord, DiskResizeTask, DomainTask, ServerAuthTask,
 )
+# 受信任站点功能已下线（2026-12）：TrustSiteTask 只作为表结构占位留在 models.py，
+# 不注册进后台。
 
 
 @admin.register(DiskResizeTask)
@@ -39,17 +41,6 @@ class ServerAuthTaskAdmin(admin.ModelAdmin):
     )
     list_filter = ('status',)
     search_fields = ('login_account', 'applicant', 'hostname_ip')
-    readonly_fields = ('create_time', 'finish_time')
-    ordering = ('-id',)
-
-
-@admin.register(TrustSiteTask)
-class TrustSiteTaskAdmin(admin.ModelAdmin):
-    list_display = (
-        'id', 'domain', 'applicant', 'status', 'create_time',
-    )
-    list_filter = ('status',)
-    search_fields = ('domain', 'applicant')
     readonly_fields = ('create_time', 'finish_time')
     ordering = ('-id',)
 

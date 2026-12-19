@@ -7,7 +7,6 @@ from django.utils import timezone
 from .models import DiskResizeTask
 from .models import DomainTask
 from .models import ServerAuthTask
-from .models import TrustSiteTask
 
 from .services.vc_service import resize_vm_disk
 
@@ -19,7 +18,8 @@ from .services.domain_service import execute_domain_config
 
 from .services.server_auth_service import execute_server_auth
 
-from .services.trust_site_service import execute_trust_site
+# 受信任站点设置功能已于 2026-12 下线：execute_trust_site_task 与
+# trust_site_service 随之删除（队列里若还残留旧消息，worker 会按未注册任务丢弃并记日志）。
 
 logger = logging.getLogger(__name__)
 
@@ -208,47 +208,6 @@ def execute_server_auth_task(task_id):
         result = execute_server_auth(
             account=task.login_account,
             hostname_ip=task.hostname_ip,
-            applicant=task.applicant,
-        )
-
-        task.status = 'success'
-        task.result = result
-
-    except Exception as e:
-
-        task.status = 'failed'
-        task.result = str(e)
-
-    task.finish_time = timezone.now()
-    task.save()
-
-
-@shared_task
-def execute_trust_site_task(task_id):
-    """Celery 异步执行受信任站点设置。
-
-    流程:
-    1. 通过 WinRM 执行 GPO 更新
-    2. 将域名加入用户 IE/Edge 受信任站点
-    """
-
-    try:
-        task = TrustSiteTask.objects.get(
-            id=task_id
-        )
-    except TrustSiteTask.DoesNotExist:
-        logger.error(
-            f'受信任站点任务不存在，放弃执行: id={task_id}'
-        )
-        return
-
-    try:
-
-        task.status = 'running'
-        task.save()
-
-        result = execute_trust_site(
-            target_domain=task.domain,
             applicant=task.applicant,
         )
 

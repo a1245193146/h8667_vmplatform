@@ -1,27 +1,18 @@
-"""链路拓扑：把"平台实际依赖什么"拼成一张图，节点来自推导、边有三种来源。
+"""链路拓扑：把"平台实际依赖什么"拼成一张图，节点来自推导、边有两种来源。
 
-三种边的来源必须**分开标色、分开措辞**，这是本模块最重要的一条诚实约束：
+两种边的来源必须**分开标色、分开措辞**，这是本模块最重要的一条诚实约束：
   declared  配置声明的依赖。来自 settings 与各业务表，是"平台设计上要连谁"。
             这类边永远存在，与探测结果无关；探测只决定它画成绿还是红。
-  observed  实际观测到的通信。来自 firewall 采集回来的 CommunicationRelation，
-            它证明的是主机之间的流量，不是平台的依赖，所以线型与 declared 明确区分。
   business  业务归属。来自 ServiceRegistry（应用 → 部署在哪台主机）。
             candidate 是自动发现的猜测，猜测画成实线就等于替人做了一个他没做过的确认，
             所以只画 confirmed，待确认条数只进口径说明。
 
-为什么不按 hit_count 决定线的粗细：
-观测通信里，监控探针、心跳、日志上传一天能有上万次，而"应用连数据库"可能只有
-几百次却重要得多。粗细一旦编码次数，图上最粗的那根线永远是心跳，领导问
-"这条是什么"时我们答不上来。所以粗细统一，来源用线型/颜色编码，次数只在气泡里给文字。
-
-observed 边只用 direction='outbound' 的行：collectors.py:257 把 state=='listen'
-的连接也标成 inbound，而 LISTEN 行在绑定到具体网卡时 remote_address 就是主机自己的
-地址——那会画出一条"主机连它自己"的假边。宁缺毋滥。
+2026-12 起不再有第三种边"observed（观测通信）"：它来自防火墙模块采集的
+CommunicationRelation，防火墙模块下线后没有数据来源。于是"主机之间实际谁在连谁"
+这项观测能力随之消失——这是一处真实的能力缺口，图例里如实写明，不用别的东西伪装它。
 """
 import logging
-from collections import defaultdict
 
-from firewall.models import CommunicationRelation
 from linkboard.services import targets
 
 logger = logging.getLogger(__name__)
@@ -41,10 +32,6 @@ PARENT_BY_GROUP = {
     'svc': 'ctrl',
     'host': 'ctrl',
 }
-
-# observed 边最多取多少条近期通信：一台主机一天能观测到上百个对端，
-# 全画进图就成了一团毛线。按 last_seen 取近期，并如实报告被舍弃的条数。
-OBSERVED_SCAN_LIMIT = 4000
 
 
 def _platform_node():
@@ -114,59 +101,6 @@ def _declared_edges(catalog):
         edges.append({'source': parent, 'target': t['node_key'], 'kind': 'declared',
                       'label': '%s:%s' % (_proto(t), t['port']), 'confirmed': True})
     return edges
-
-
-def _observed_edges(catalog):
-    """主机 → 对端的真实通信；只画两端都在图上的边。
-
-    返回 (edges, stats)，stats 里必须写清"因为对端不在图上而没画多少条"，
-    否则看图的人会以为那些流量不存在。
-    """
-    by_ipport, by_ip = {}, defaultdict(list)
-    for t in catalog:
-        by_ipport['%s:%s' % (t['ip'], t['port'])] = t['node_key']
-        by_ip[t['ip']].append(t['node_key'])
-    edges = []
-    stats = {'relations': 0, 'scanned': 0, 'self_loop': 0, 'unknown_peer': 0, 'dup': 0}
-    seen = set()
-    rows = (CommunicationRelation.objects.filter(direction='outbound')
-            .exclude(remote_ip='')
-            .select_related('host')
-            .order_by('-last_seen')[:OBSERVED_SCAN_LIMIT]
-            .values('host__ip', 'remote_ip', 'remote_port', 'process_name',
-                    'last_seen', 'hit_count'))
-    for r in rows:
-        stats['scanned'] += 1
-        src_ip, dst_ip = r['host__ip'], r['remote_ip']
-        if not src_ip or not dst_ip:
-            stats['unknown_peer'] += 1
-            continue
-        src = by_ip.get(src_ip, [''])[0]
-        dst = by_ipport.get('%s:%s' % (dst_ip, r['remote_port']))
-        if not dst:
-            # 端口对不上时退一步按 IP 认：连的可能是那台机器上的别的服务，
-            # 但"这台连过那台"这件事本身成立。有歧义（多个候选）就不画。
-            cand = [k for k in by_ip.get(dst_ip, []) if k != src]
-            dst = cand[0] if len(cand) == 1 else ''
-        if not src or not dst:
-            stats['unknown_peer'] += 1
-            continue
-        if src == dst:
-            stats['self_loop'] += 1
-            continue
-        sig = (src, dst)
-        if sig in seen:
-            stats['dup'] += 1
-            continue
-        seen.add(sig)
-        stats['relations'] += 1
-        edges.append({'source': src, 'target': dst, 'kind': 'observed',
-                      'label': (r['process_name'] or '观测通信')[:64],
-                      'confirmed': True,
-                      'last_seen': r['last_seen'].strftime('%Y-%m-%d %H:%M')
-                      if r['last_seen'] else '',
-                      'hits': r['hit_count'] or 0})
-    return edges, stats
 
 
 def _business_edges(catalog):
@@ -252,7 +186,6 @@ def build(catalog=None):
         catalog = targets.build_targets()[0]
     nodes = [_platform_node()] + [_node_from_target(t) for t in catalog]
     declared = _declared_edges(catalog)
-    observed, obs_stats = _observed_edges(catalog)
     business, biz_stats = _business_edges(catalog)
     # 业务归属的应用节点也要进图，否则边的起点是个不存在的名字。
     # 它不是 TCP 端点、不参与探测，所以 category='app'，serializers 会给它"不适用"的状态。
@@ -263,10 +196,9 @@ def build(catalog=None):
                 known.add(k)
                 nodes.append({'key': k, 'label': k[4:], 'category': 'app',
                               'ip': '', 'port': None, 'group': 'app'})
-    edges = [e for e in declared + observed + business
+    edges = [e for e in declared + business
              if e['source'] in known and e['target'] in known]
     _tiers(nodes, declared)
     return {'nodes': nodes, 'edges': edges,
-            'stats': {'declared': len(declared), 'observed': len(observed),
-                      'business': len(business), 'observed_detail': obs_stats,
+            'stats': {'declared': len(declared), 'business': len(business),
                       'business_detail': biz_stats}}

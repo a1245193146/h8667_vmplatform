@@ -1,6 +1,6 @@
 from django import forms
 from .models import (
-    ChangeRecord, DiskResizeTask, DomainTask, ServerAuthTask, TrustSiteTask,
+    ChangeRecord, DiskResizeTask, DomainTask, ServerAuthTask,
 )
 from .services.vc_service import MAX_ADD_GB
 
@@ -154,32 +154,6 @@ class ServerAuthForm(forms.ModelForm):
         if not parts:
             raise forms.ValidationError('请输入至少一个有效的服务器IP/主机名')
         return ','.join(parts)
-
-
-class TrustSiteForm(forms.ModelForm):
-
-    class Meta:
-        model = TrustSiteTask
-        fields = ['domain', 'reason']
-        widgets = {
-            'domain': forms.TextInput(attrs={
-                'class': 'form-control',
-                'placeholder': '例如: myapp.4307.com',
-                'id': 'id_domain',
-            }),
-            'reason': forms.Textarea(attrs={
-                'class': 'form-control',
-                'rows': 3,
-                'placeholder': '请说明申请原因',
-                'id': 'id_reason',
-            }),
-        }
-
-    def clean_domain(self):
-        domain = self.cleaned_data.get('domain', '').strip()
-        if not domain or '.' not in domain:
-            raise forms.ValidationError('无效的域名格式')
-        return domain
 
 
 class ChangeForm(forms.ModelForm):

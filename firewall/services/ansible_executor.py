@@ -1,5 +1,9 @@
 """Ansible 执行器：paramiko SSH 到 Ansible 服务器执行 firewall/ansible/ 下的 playbook。
 
+全平台共用（杀毒、运维分析、主机清单同步都走这里），所在目录沿用 firewall 这个
+名字只是历史原因。每次执行落两条记录：AnsibleTaskRecord（业务）与 sysmanage.ExecLog
+（技术留痕），用 task_ref 关联。
+
 容错红线：任何异常（SSH 失败/超时/退出码非 0）都不向上抛出，
 只写入 AnsibleTaskRecord 并返回 {'ok': False, ...}。
 """
@@ -27,6 +31,7 @@ def _guess_module(playbook, subdir):
     """尽力判定 playbook 的来源模块，仅用于日志页按模块筛选。
 
     这是"分类标签"不是安全边界：判错了顶多筛选不便，不影响执行与鉴权。
+    认不出的（目前只有主机清单同步）归到 host。
     """
     p = (playbook or '').lower()
     for prefix, mod in _MODULE_BY_PREFIX:
@@ -37,7 +42,7 @@ def _guess_module(playbook, subdir):
         return 'opsanalysis'
     if 'antivirus' in s:
         return 'antivirus'
-    return 'firewall'
+    return 'host'
 
 
 def _shell_single_quote(s: str) -> str:
@@ -66,16 +71,16 @@ def run_playbook(playbook: str, extra_vars: dict, timeout: int = 300,
     task_ref = uuid.uuid4().hex
 
     sub = (subdir or config.get('PLAYBOOK_SUBDIR') or 'playbooks/firewall').strip('/')
-    # firewall 类 playbook：先把 yml/ps1 自动推到控制机，避免"playbook could not be found"
+    # 默认目录下的 playbook：先把 yml/ps1 自动推到控制机，避免"playbook could not be found"
     try:
         from firewall.services import playbook_sync
         if sub == playbook_sync.playbook_subdir().strip('/'):
             sync = playbook_sync.ensure_firewall_synced()
             if not sync.get('ok'):
-                logger.warning('firewall 脚本同步失败（将继续尝试执行 %s）：%s',
+                logger.warning('脚本同步失败（将继续尝试执行 %s）：%s',
                                playbook, sync.get('error'))
     except Exception:
-        logger.exception('firewall 脚本同步异常（忽略，继续执行 %s）', playbook)
+        logger.exception('脚本同步异常（忽略，继续执行 %s）', playbook)
 
     record = AnsibleTaskRecord.objects.create(
         task_ref=task_ref,
@@ -86,9 +91,9 @@ def run_playbook(playbook: str, extra_vars: dict, timeout: int = 300,
         initiated_by=initiated_by or 'system',
     )
 
-    # firewall/antivirus 的目标全是 Windows，登记在 windows_dynamic.ini(winrm)；默认就用它，
-    # 避免落到 hosts(Linux 清单)导致 'no hosts matched'。需要别的 inventory 的调用方
-    # （ops 的 Linux 采集、localhost 任务）都显式传 inventory，不受此默认影响。
+    # firewall/antivirus 目录下的目标全是 Windows，登记在 windows_dynamic.ini(winrm)，
+    # 默认就用它，避免落到 hosts(Linux 清单)导致 'no hosts matched'。需要别的 inventory 的
+    # 调用方（ops 的 Linux 采集、localhost 任务）都显式传 inventory，不受此默认影响。
     inv = inventory or config.get('windows_list') or config['INVENTORY']
     pb_path = f'{sub}/{playbook}'
     extra_json = json.dumps(extra_vars, ensure_ascii=False)

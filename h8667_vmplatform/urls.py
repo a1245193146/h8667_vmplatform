@@ -33,6 +33,10 @@ def _to(url):
 #   版式与 PDF 刻意继续由旧端点承担——同一行存档，数字同源）；
 #   以及各模块旧 AJAX API（/api/vm-disks/ 等，无害死代码，留着少动一线）。
 # 模板文件本身保留在仓库（302 后不可达），验证一个时期后可物理删除。
+#
+# 已下线、不再收编的两个功能（2026-12）：防火墙管理（/firewall/）与受信任站点
+# （/trustsite/）。它们的旧地址现在返回 404——功能确实没有了，跳到别的页面反而
+# 让人以为"还能用，只是换了地方"。
 LEGACY_TO_SPA = [
     path('', _to('/app/')),                                    # 旧首页（链路看板+旧导航）
     re_path(r'^submit/?$', _to('/app/resize')),                # 磁盘扩容提交
@@ -41,10 +45,8 @@ LEGACY_TO_SPA = [
     re_path(r'^approval/.*$', _to('/app/resize')),
     re_path(r'^domain/.*$', _to('/app/domain')),               # 域名配置（含旧 domain app 入口）
     re_path(r'^serverauth/.*$', _to('/app/tools')),
-    re_path(r'^trustsite/.*$', _to('/app/tools')),
     re_path(r'^change/.*$', _to('/app/change')),
     re_path(r'^linkboard/?$', _to('/app/')),                   # 看板页（/api/v1 已接管数据）
-    re_path(r'^firewall/.*$', _to('/app/firewall')),           # 含次级页（通信关系/审计/任务/主机详情）
     re_path(r'^antivirus/.*$', _to('/app/antivirus')),
     re_path(r'^serverops/.*$', _to('/app/serverops')),
     re_path(r'^opsanalysis/.*$', _to('/app/opsanalysis')),
@@ -60,7 +62,6 @@ urlpatterns = [
     # ---------------- 以下为仍由旧视图服务的路由（pdf/print/旧 AJAX API 的兜底 include）----------------
     path('', include('resize.urls')),
     path('domain/', include('domain.urls')),
-    path('firewall/', include('firewall.urls')),
     path('antivirus/', include('antivirus.urls')),
     path('opsanalysis/', include('opsanalysis.urls')),
     path('serverops/', include('serverops.urls')),

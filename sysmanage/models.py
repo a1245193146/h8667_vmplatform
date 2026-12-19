@@ -84,8 +84,8 @@ class SysConfig(models.Model):
         ('llm', '大模型'),
         ('ops', '运维分析'),
         ('ansible', 'Ansible/控制机'),
+        ('host', '主机清单'),
         ('av', '病毒检测'),
-        ('fw', '防火墙'),
         ('report', '报表'),
         ('system', '平台'),
     )

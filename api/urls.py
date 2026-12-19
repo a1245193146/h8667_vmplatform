@@ -1,8 +1,8 @@
 """API v1 路由。挂在 /api/v1/，按资源组织；name 统一 api_ 前缀防多 app 撞名。"""
 from django.urls import path
 
-from api import (views, views_admin, views_ops, views_resize, views_secops,
-                 views_serverops)
+from api import (views, views_admin, views_hosts, views_ops, views_resize,
+                 views_secops, views_serverops)
 
 urlpatterns = [
     path('me/', views.me, name='api_me'),
@@ -21,7 +21,8 @@ urlpatterns = [
     path('resize/approvals/<int:task_id>/reject/', views_resize.approval_reject,
          name='api_resize_reject'),
 
-    # resize 子功能（收尾阶段）：域名 / 服务器授权 / 受信任站点 / 变更登记
+    # resize 子功能（收尾阶段）：域名 / 服务器授权 / 变更登记
+    # （受信任站点接口已随功能下线于 2026-12 删除）
     path('resize/domain/', views_resize.domain_submit, name='api_resize_domain_submit'),
     path('resize/domain/list/', views_resize.domain_list, name='api_resize_domain_list'),
     path('resize/domain/<int:task_id>/', views_resize.domain_detail,
@@ -34,8 +35,6 @@ urlpatterns = [
          name='api_resize_domain_reject'),
     path('resize/serverauth/', views_resize.serverauth_submit, name='api_resize_serverauth'),
     path('resize/serverauth/list/', views_resize.serverauth_list, name='api_resize_serverauth_list'),
-    path('resize/trustsite/', views_resize.trustsite_submit, name='api_resize_trustsite'),
-    path('resize/trustsite/list/', views_resize.trustsite_list, name='api_resize_trustsite_list'),
     path('resize/change/', views_resize.change_submit, name='api_resize_change_submit'),
     path('resize/change/list/', views_resize.change_list, name='api_resize_change_list'),
 
@@ -75,30 +74,12 @@ urlpatterns = [
     path('opsanalysis/llm/<int:task_id>/', views_ops.llm_run, name='api_ops_llm_run'),
     path('opsanalysis/llm/<int:task_id>/result/', views_ops.llm_result, name='api_ops_llm_result'),
 
-    # 防火墙 + 杀毒（阶段三）
-    path('firewall/dashboard/', views_secops.firewall_dashboard, name='api_fw_dashboard'),
-    path('firewall/hosts/', views_secops.firewall_hosts, name='api_fw_hosts'),
-    path('firewall/hosts/sync/', views_secops.firewall_hosts_sync, name='api_fw_hosts_sync'),
-    path('firewall/hosts/<int:hid>/collect/', views_secops.firewall_host_collect,
-         name='api_fw_host_collect'),
-    path('firewall/hosts/<int:hid>/firewall/', views_secops.firewall_host_firewall,
-         name='api_fw_host_firewall'),
-    path('firewall/rules/', views_secops.firewall_rules, name='api_fw_rules'),
-    path('firewall/rules/<int:rid>/remove/', views_secops.firewall_rule_remove,
-         name='api_fw_rule_remove'),
-    path('firewall/rules/<int:rid>/rollback/', views_secops.firewall_rule_rollback,
-         name='api_fw_rule_rollback'),
-    path('firewall/requests/', views_secops.firewall_requests, name='api_fw_requests'),
-    path('firewall/requests/new/', views_secops.firewall_request_new,
-         name='api_fw_request_new'),
-    path('firewall/requests/<int:rid>/review/', views_secops.firewall_request_review,
-         name='api_fw_request_review'),
-    path('firewall/communications/', views_secops.firewall_communications,
-         name='api_fw_communications'),
-    path('firewall/audit/', views_secops.firewall_audit, name='api_fw_audit'),
-    path('firewall/tasks/', views_secops.firewall_tasks, name='api_fw_tasks'),
-    path('firewall/hosts/<int:hid>/detail/', views_secops.firewall_host_detail,
-         name='api_fw_host_detail'),
+    # 主机清单（系统管理）：原防火墙模块的主机资产表，现为全平台共用
+    path('hosts/', views_hosts.hosts_list, name='api_hosts'),
+    path('hosts/sync/', views_hosts.hosts_sync, name='api_hosts_sync'),
+    path('hosts/<int:hid>/enabled/', views_hosts.host_enabled, name='api_host_enabled'),
+
+    # 杀毒（阶段三）。防火墙接口已随模块下线于 2026-12 删除
     path('antivirus/audit/', views_secops.antivirus_audit, name='api_av_audit'),
     path('antivirus/tasks/', views_secops.antivirus_tasks, name='api_av_tasks'),
     path('antivirus/dashboard/', views_secops.antivirus_dashboard, name='api_av_dashboard'),

@@ -52,12 +52,8 @@ const router = createRouter({
           component: () => import('../views/OpsanalysisView.vue'),
           meta: { title: '运维分析' },
         },
-        {
-          path: 'firewall',
-          name: 'firewall',
-          component: () => import('../views/FirewallView.vue'),
-          meta: { title: '防火墙管理' },
-        },
+        // 防火墙管理页（/app/firewall）已随模块下线于 2026-12 删除；
+        // 主机清单在「系统管理」里（/app/sysmanage 的"主机清单"标签页）。
         {
           path: 'antivirus',
           name: 'antivirus',

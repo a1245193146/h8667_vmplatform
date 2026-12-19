@@ -1,9 +1,10 @@
 <script setup lang="ts">
-// 系统管理（阶段三）：配置 / 执行留痕 / 配置审计。
-// 凭据只写不读（输入框永远留空，提交空串=不改）；保存/恢复/清理仅管理员。
+// 系统管理（阶段三）：配置 / 执行留痕 / 配置审计 / 主机清单。
+// 凭据只写不读（输入框永远留空，提交空串=不改）；保存/恢复/清理、主机同步与启停仅管理员。
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api/client'
+import CaveatDrawer from '../components/CaveatDrawer.vue'
 import { useUserStore } from '../stores/user'
 
 const user = useUserStore()
@@ -94,6 +95,13 @@ async function loadLogs() {
 const LOG_STATUS_TYPE: Record<string, string> = {
   success: 'success', failed: 'danger', timeout: 'warning', error: 'danger',
 }
+// 执行留痕的"来源模块"在库里是自由文本，这里只做展示用的中文映射。
+// firewall 是防火墙模块下线（2026-12）前的历史留痕：原值保留，仍可按它筛选。
+const MODULE_LABELS: Record<string, string> = {
+  host: '主机清单', antivirus: '病毒检测', opsanalysis: '运维分析',
+  linkboard: '链路看板', serverops: '服务器运维', sysmanage: '系统管理',
+  reports: '报表', resize: '磁盘扩容', firewall: '防火墙（已下线）',
+}
 
 const detailOpen = ref(false)
 const logDetail = ref<any>(null)
@@ -126,6 +134,91 @@ async function purgeLogs() {
   }
 }
 
+// ---------------------------------------------------------------- 主机清单
+// 数据是原防火墙模块的主机资产表：杀毒、运维分析、链路看板、服务器运维共用的主机清单。
+// 防火墙模块 2026-12 下线后，查看 / 同步 / 启停的入口挪到这里。
+
+const hosts = ref<any[]>([])
+const hostsTotal = ref(0)
+const hostsPage = ref(1)
+const hostQuery = ref('')
+const hostEnabled = ref('')
+const hostGroup = ref('')
+const hostMeta = ref<any>({ total_hosts: 0, enabled_hosts: 0, online_hosts: 0, groups: [], last_sync: null })
+const hostsLoading = ref(false)
+const syncing = ref(false)
+const togglingId = ref(0)
+
+const HOST_CAVEATS = [
+  {
+    title: '主机清单从哪来',
+    items: [
+      '清单来自 Ansible inventory 的 [windows] 组：每日 02:00 自动同步一次，也可在这里手动同步（仅管理员），执行结果见"执行留痕"。',
+      'inventory 里消失的主机不会被自动删除，需要在这里手动停用。',
+    ],
+  },
+  {
+    title: '各列的含义',
+    items: [
+      '在线：来自链路看板的探活（Windows 探 WinRM 5985，其余探 SSH 22），每轮探活后更新；某一轮无法判定时保持上一次的结论。',
+      '停用：这台主机退出病毒采集、链路探活和服务器运维的主机选项，但不会从清单里删除。只有管理员能操作，并记入"配置审计"。',
+    ],
+  },
+]
+
+async function loadHosts() {
+  hostsLoading.value = true
+  try {
+    const d = await api.get<any>(
+      `/api/v1/hosts/?page=${hostsPage.value}` +
+        `&q=${encodeURIComponent(hostQuery.value)}&enabled=${hostEnabled.value}` +
+        `&group=${encodeURIComponent(hostGroup.value)}`)
+    hosts.value = d.items
+    hostsTotal.value = d.total
+    hostMeta.value = d
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  } finally {
+    hostsLoading.value = false
+  }
+}
+
+async function syncHosts() {
+  syncing.value = true
+  try {
+    const d = await api.post<any>('/api/v1/hosts/sync/')
+    ElMessage.success(d.message || '同步任务已提交')
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  } finally {
+    syncing.value = false
+  }
+}
+
+async function toggleHost(row: any) {
+  const next = !row.enabled
+  const verb = next ? '启用' : '停用'
+  try {
+    await ElMessageBox.confirm(
+      `${verb} ${row.hostname || row.ip}（${row.ip}）？`
+        + (next ? '' : '停用后它会退出病毒采集与链路探活。'),
+      `${verb}主机`, { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  togglingId.value = row.id
+  try {
+    const d = await api.post<any>(`/api/v1/hosts/${row.id}/enabled/`, { enabled: next })
+    ElMessage.success(d.message || `已${verb}`)
+    loadHosts()
+  } catch (e: any) {
+    ElMessage.error(e.message)
+  } finally {
+    togglingId.value = 0
+  }
+}
+
 // ---------------------------------------------------------------- 配置审计
 
 const audits = ref<any[]>([])
@@ -149,6 +242,7 @@ async function loadAudits() {
 
 function onTab(name: string) {
   if (name === 'config') loadConfig()
+  if (name === 'hosts') loadHosts()
   if (name === 'execlogs') loadLogs()
   if (name === 'audit') loadAudits()
 }
@@ -215,13 +309,77 @@ onMounted(() => {
         </el-collapse>
       </el-tab-pane>
 
+      <!-- 主机清单 -->
+      <el-tab-pane label="主机清单" name="hosts">
+        <div class="glass-card">
+          <div class="query-row">
+            <el-input v-model="hostQuery" placeholder="IP / 主机名 / 系统" style="width: 200px" clearable
+                      @keyup.enter="hostsPage = 1; loadHosts()" />
+            <el-select v-model="hostEnabled" style="width: 120px" clearable placeholder="纳管状态"
+                       @change="hostsPage = 1; loadHosts()">
+              <el-option value="true" label="已启用" />
+              <el-option value="false" label="已停用" />
+            </el-select>
+            <el-select v-model="hostGroup" style="width: 160px" clearable placeholder="Ansible 分组"
+                       @change="hostsPage = 1; loadHosts()">
+              <el-option v-for="g in hostMeta.groups || []" :key="g" :value="g" :label="g" />
+            </el-select>
+            <el-button @click="hostsPage = 1; loadHosts()">筛选</el-button>
+            <el-button v-if="user.isAdmin" type="primary" plain :loading="syncing" @click="syncHosts">
+              同步 inventory
+            </el-button>
+            <CaveatDrawer :sections="HOST_CAVEATS" />
+          </div>
+          <div class="query-row muted summary-line">
+            共 {{ hostMeta.total_hosts }} 台，启用 {{ hostMeta.enabled_hosts }} 台，在线 {{ hostMeta.online_hosts }} 台；
+            <template v-if="hostMeta.last_sync">
+              上次同步 {{ hostMeta.last_sync.at }} · {{ hostMeta.last_sync.status_display }}
+            </template>
+            <template v-else>尚未同步过</template>
+          </div>
+          <el-table :data="hosts" size="small" v-loading="hostsLoading">
+            <el-table-column prop="ip" label="IP" width="150" />
+            <el-table-column prop="hostname" label="主机名" min-width="150" show-overflow-tooltip />
+            <el-table-column prop="os_version" label="系统" min-width="140" show-overflow-tooltip />
+            <el-table-column prop="department" label="部门" width="110" show-overflow-tooltip />
+            <el-table-column prop="ansible_group" label="分组" width="100" />
+            <el-table-column label="在线" width="86" align="center">
+              <template #default="{ row }">
+                <el-tag size="small" effect="plain" disable-transitions
+                        :type="!row.enabled ? 'info' : row.is_online ? 'success' : 'danger'">
+                  {{ !row.enabled ? '不探测' : row.is_online ? '在线' : '离线' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="纳管" width="86" align="center">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.enabled ? 'success' : 'info'" disable-transitions>
+                  {{ row.enabled ? '启用' : '停用' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="user.isAdmin" label="操作" width="96" align="center">
+              <template #default="{ row }">
+                <el-button size="small" :type="row.enabled ? 'warning' : 'success'" plain
+                           :loading="togglingId === row.id" @click="toggleHost(row)">
+                  {{ row.enabled ? '停用' : '启用' }}
+                </el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-pagination layout="total, prev, pager, next" :total="hostsTotal" :page-size="20"
+                         :current-page="hostsPage"
+                         @current-change="(p: number) => { hostsPage = p; loadHosts() }" class="pager" />
+        </div>
+      </el-tab-pane>
+
       <!-- 执行留痕 -->
       <el-tab-pane label="执行留痕" name="execlogs">
         <div class="glass-card">
           <div class="query-row">
             <el-select v-model="fModule" style="width: 140px" clearable placeholder="模块"
                        @change="logsPage = 1; loadLogs()">
-              <el-option v-for="m in modules" :key="m" :value="m" :label="m" />
+              <el-option v-for="m in modules" :key="m" :value="m" :label="MODULE_LABELS[m] || m" />
             </el-select>
             <el-select v-model="fStatus" style="width: 120px" clearable placeholder="结果"
                        @change="logsPage = 1; loadLogs()">
@@ -236,7 +394,9 @@ onMounted(() => {
           <el-table :data="logs" size="small" v-loading="logsLoading"
                     @row-click="(r: any) => openLog(r)">
             <el-table-column prop="id" label="#" width="70" />
-            <el-table-column prop="module" label="模块" width="90" />
+            <el-table-column label="模块" width="120">
+              <template #default="{ row }">{{ MODULE_LABELS[row.module] || row.module }}</template>
+            </el-table-column>
             <el-table-column prop="kind_display" label="类型" width="80" />
             <el-table-column label="结果" width="80" align="center">
               <template #default="{ row }">
@@ -285,7 +445,7 @@ onMounted(() => {
       <template v-if="logDetail">
         <el-descriptions :column="1" size="small" border>
           <el-descriptions-item label="模块 / 类型">
-            {{ logDetail.row.module }} · {{ logDetail.row.kind_display }}
+            {{ MODULE_LABELS[logDetail.row.module] || logDetail.row.module }} · {{ logDetail.row.kind_display }}
           </el-descriptions-item>
           <el-descriptions-item label="结果">
             {{ logDetail.row.status_display }}（rc={{ logDetail.row.rc ?? '—' }}，
@@ -314,6 +474,7 @@ onMounted(() => {
 
 <style scoped>
 .gap-b { margin-bottom: 12px; }
+.summary-line { font-size: 12.5px; margin-top: -4px; }
 .query-row { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
 .cfg-group { margin-bottom: 10px; }
 .edit-cell { display: flex; align-items: center; gap: 6px; }

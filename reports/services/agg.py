@@ -19,7 +19,7 @@
 """
 from datetime import date as _date, timedelta
 
-from django.db.models import Count, Sum
+from django.db.models import Count
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 
@@ -99,30 +99,8 @@ def series_from_datetime(r, qs, date_field, group_field=None):
     return buckets, notes
 
 
-def series_from_date_field(r, qs, date_field, sums):
-    """直接在 DateField 上求和——**完全不经过 TruncDate，因此免疫时区表问题**。
-
-    sums 形如 {'drop': 'drop_count', 'allow': 'allow_count'}（输出名 → 模型列名）。
-    现成的最佳场景是 firewall.DailyFirewallStat.date：beat 每天 00:30 已经把
-    FirewallEvent 按主机按日聚合过了（firewall/tasks/lifecycle.py:33-59），
-    报表只该 SUM 这张小表，绝不该去扫事件大表。
-    """
-    monthly = is_monthly(r)
-    buckets = _empty_buckets(r)
-    index = {b['label']: b['values'] for b in buckets}
-    ann = {out: Sum(col) for out, col in sums.items()}
-    for row in qs.annotate(**ann).values(date_field, *sums.keys()).order_by(date_field):
-        lb = key_of(row[date_field], monthly)
-        if lb is None or lb not in index:
-            continue
-        target = index[lb]
-        for out in sums:
-            target[out] = target.get(out, 0) + int(row[out] or 0)
-    return buckets
-
-
 def top_counts(qs, field, n=None):
-    """TOP 榜。写法照抄 firewall/serializers.py:102-111（排空 + order_by('-n')[:N]）。
+    """TOP 榜：排空 + order_by('-n')[:N]，返回 [[标签, 次数]]。
 
     返回 [[标签, 次数]]。若 field 是自由文本（如 AvDetection.severity 来自
     Defender 资源码还原，值域不受我们控制），只能这样"呈现观测到的分布"，

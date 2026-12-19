@@ -1,6 +1,10 @@
-"""firewall/antivirus 的 playbook 与 PowerShell 脚本自动同步到 Ansible 控制机。
+"""仓库 firewall/ansible、firewall/powershell 下的 playbook 与 PowerShell 脚本自动同步到 Ansible 控制机。
 
-背景：firewall/antivirus 模块的 playbook 与目标端 ps1 必须存在于控制机(10.2.20.226)上，
+这两个目录原属防火墙模块；防火墙功能 2026-12 下线后，里面只剩杀毒（av_*）与主机
+清单同步的脚本。同步机制、控制机目录（playbooks/firewall、playbooks/powershell）和
+函数名都沿用不动：改远端目录名要逐个改 playbook 里的相对定位，收益为零。
+
+背景：这些 playbook 与目标端 ps1 必须存在于控制机(10.2.20.226)上，
 ansible 的 win_copy 才能把 ps1 推到目标机。历史上靠人工把 firewall/ansible、
 firewall/powershell 拷到控制机，目录一放错就报
 `ERROR! the playbook: ... could not be found` 或"控制器上找不到脚本"。
@@ -41,7 +45,7 @@ def _log_sync(base, uploaded=None, error='', started=None):
         from sysmanage.services import execlog
         execlog.log_sync(
             target=base, uploaded=uploaded, error=error, base=base,
-            module='firewall',
+            module='host',
             duration_ms=int((time.monotonic() - started) * 1000) if started else 0,
         )
     except Exception:
@@ -207,12 +211,12 @@ def ensure_firewall_synced(force=False):
             pass
 
         _SYNCED['fp'] = fp
-        logger.info('firewall 脚本已同步到控制机 %s：%d 个文件', workdir, len(uploaded))
+        logger.info('脚本已同步到控制机 %s：%d 个文件', workdir, len(uploaded))
         _log_sync(base, uploaded=uploaded, started=sync_started)
         return {'ok': True, 'skipped': False, 'cached': False,
                 'uploaded': uploaded, 'fingerprint': fp}
     except Exception as exc:
-        logger.exception('firewall 同步到控制机失败')
+        logger.exception('脚本同步到控制机失败')
         _log_sync(base, error='%s: %s' % (type(exc).__name__, exc),
                   started=sync_started)
         return {'ok': False, 'skipped': False, 'uploaded': [],

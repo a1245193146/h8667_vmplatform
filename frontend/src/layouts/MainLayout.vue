@@ -21,7 +21,6 @@ const modules = [
   { key: 'change', label: '变更登记', spa: true },
   { key: 'serverops', label: '服务器运维', spa: true },
   { key: 'opsanalysis', label: '运维分析', spa: true },
-  { key: 'firewall', label: '防火墙管理', spa: true },
   { key: 'antivirus', label: '病毒检测与隔离', spa: true },
   { key: 'reports', label: '报表管理', spa: true },
   { key: 'sysmanage', label: '系统管理', spa: true },

@@ -9,16 +9,15 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 from hpjx.hpjx_sso import sso_require_login
 from .forms import (
-    ChangeForm, DiskResizeForm, DomainForm, ServerAuthForm, TrustSiteForm,
+    ChangeForm, DiskResizeForm, DomainForm, ServerAuthForm,
 )
 from .models import (
-    ChangeRecord, DiskResizeTask, DomainTask, ServerAuthTask, TrustSiteTask,
+    ChangeRecord, DiskResizeTask, DomainTask, ServerAuthTask,
 )
 from .tasks import (
     execute_resize_task,
     execute_domain_task,
     execute_server_auth_task,
-    execute_trust_site_task,
 )
 from .sso_utils import (
     sso_required,
@@ -609,66 +608,8 @@ def server_auth_detail(request, task_id):
     })
 
 
-# ==================== 设置受信任站点（无需审批） ====================
-
-@sso_required
-def trust_site_submit(request):
-    """提交受信任站点设置申请（无需审批，提交即异步执行）"""
-
-    if request.method == 'POST':
-
-        form = TrustSiteForm(request.POST)
-
-        if form.is_valid():
-
-            task = form.save(commit=False)
-            task.applicant = get_sso_username(request)
-            task.approval_status = 'auto_approved'
-            task.approved_by = 'system'
-            task.approved_at = timezone.now()
-            task.status = 'pending'
-            task.save()
-
-            execute_trust_site_task.delay(task.id)
-
-            return redirect('trust_site_history')
-
-    else:
-
-        form = TrustSiteForm()
-
-    return render(request, 'resize/trust_site_submit.html', {
-        'form': form,
-    })
-
-
-@sso_required
-def trust_site_history(request):
-    """受信任站点设置历史记录"""
-
-    if is_admin(request):
-        tasks = TrustSiteTask.objects.all()
-    else:
-        tasks = TrustSiteTask.objects.filter(
-            applicant=get_sso_username(request)
-        )
-
-    return render(request, 'resize/trust_site_history.html', {
-        'tasks': tasks,
-    })
-
-
-@sso_required
-def trust_site_detail(request, task_id):
-    """受信任站点设置任务详情"""
-
-    task = get_object_or_404(
-        TrustSiteTask, id=task_id
-    )
-
-    return render(request, 'resize/trust_site_detail.html', {
-        'task': task,
-    })
+# 受信任站点设置功能已于 2026-12 下线：视图、任务、服务、表单、接口全部删除，
+# 只在 models.py 里留一个 TrustSiteTask 占位类保住表（运维决定暂不删表）。
 
 
 # ==================== 变更管理（登记即同意，全员可查） ====================

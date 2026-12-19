@@ -1,7 +1,7 @@
 """病毒模块权限装饰器。
 
 红线：恢复文件 / 最终清理 / 确认恶意 / 标记误报 / 留存隔离文件 → 仅管理员。
-复用 resize.sso_utils 的 SSO 会话与管理员判定（与 firewall.utils.rbac 同口径）。
+复用 resize.sso_utils 的 SSO 会话与管理员判定（与 resize、api 各模块的管理员接口同口径）。
 """
 from functools import wraps
 

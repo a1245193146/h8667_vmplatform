@@ -46,41 +46,20 @@ CELERY_TASK_ROUTES = {
     'serverops.chat_reply_stream': {'queue': 'vmp_fast'},
 }
 
-# Celery Beat 定时调度（防火墙模块：定时采集 + 数据库存储 + 页面查库）
+# Celery Beat 定时调度。
+# 防火墙管理模块与受信任站点功能已于 2026-12 下线，原有的 8 条 fw-* 定时任务一并从调度表删除
+# （全量采集、日汇总、通信关系刷新、规则到期、未命中检测、命中刷新、候选分析、inventory 同步）。
+# 其中 inventory 同步是主机资产表的数据来源，改挂到下面的 host-sync-inventory 继续跑。
+# 改这里之后必须重启 beat，旧调度才会停。
 from celery.schedules import crontab  # noqa: E402
 
 CELERY_BEAT_SCHEDULE = {
-    'fw-collect-all-hosts': {
-        'task': 'firewall.tasks.collection.collect_all_hosts_task',
-        'schedule': crontab(minute='*/30'),
-    },
-    'fw-sync-inventory': {
-        'task': 'firewall.tasks.collection.sync_inventory_task',
+    # 主机清单：从 Ansible inventory 同步纳管主机（每日 02:00）。
+    # FirewallHost 是杀毒、运维分析、链路看板、服务器运维共用的主机资产表，
+    # 这条任务是它唯一的数据来源——停了它，各处的主机清单会慢慢失真。
+    'host-sync-inventory': {
+        'task': 'firewall.tasks.inventory.sync_inventory_task',
         'schedule': crontab(hour=2, minute=0),
-    },
-    'fw-daily-rollup': {
-        'task': 'firewall.tasks.lifecycle.daily_rollup_task',
-        'schedule': crontab(hour=0, minute=30),
-    },
-    'fw-refresh-relations': {
-        'task': 'firewall.tasks.lifecycle.refresh_relations_task',
-        'schedule': crontab(minute='*/30'),
-    },
-    'fw-expire-rules': {
-        'task': 'firewall.tasks.lifecycle.expire_rules_task',
-        'schedule': crontab(minute=5),
-    },
-    'fw-detect-unused': {
-        'task': 'firewall.tasks.lifecycle.detect_unused_task',
-        'schedule': crontab(hour=1, minute=0),
-    },
-    'fw-update-hits': {
-        'task': 'firewall.tasks.lifecycle.update_hits_task',
-        'schedule': crontab(minute='*/15'),
-    },
-    'fw-analyze-candidates': {
-        'task': 'firewall.tasks.lifecycle.analyze_candidates_task',
-        'schedule': crontab(hour=3, minute=0),
     },
     # 病毒检测与隔离模块：定时采集各主机 Defender 检测事件（断点续采）
     'av-collect-all-hosts': {
@@ -114,15 +93,12 @@ CELERY_BEAT_SCHEDULE = {
         'schedule': crontab(minute='*/5'),
     },
     # 链路看板：清理逐目标明细。轮次聚合数(ProbeRun)不清，长区间曲线才不断档。
-    # 用 02:10 而不是 02:00：避开同一分钟里已有的 fw-sync-inventory。
+    # 用 02:10 而不是 02:00：避开同一分钟里已有的 host-sync-inventory。
     'lb-purge-results': {
         'task': 'linkboard.tasks.probe.purge_probe_results_task',
         'schedule': crontab(hour=2, minute=10),
     },
 }
-
-# 防火墙模块：内网网段前缀（用于外部IP判定），可按企业实际补充
-FW_INTERNAL_CIDRS = ['10.', '172.16.', '192.168.', '127.', '169.254.']
 
 # 病毒检测与隔离模块：UNC 隔离留存根目录（如 \\文件服务器\AV-Quarantine）。
 # 留存时按 {ROOT}\YYYY\MM\DD\{事件ID} 自动建目录；该目录须配置严格 NTFS + 共享权限，
@@ -134,8 +110,9 @@ AV_EVENT_IDS = [1116, 1117, 1118, 1119]
 
 # ===== 病毒检测采集白名单 =====
 # 只有 IP 列在这里的 Windows 服务器才会被采集病毒事件；定时任务与前端"立即采集"
-# 都只针对此列表。新增机器时把它的 IP 加进来即可（该机须已存在于 FirewallHost
-# 且 enabled=True）。列表为空时不采集任何主机（安全默认：绝不误采全网）。
+# 都只针对此列表。新增机器时把它的 IP 加进来即可（该机须已存在于主机清单
+# FirewallHost 且 enabled=True，见「系统管理 → 主机清单」）。列表为空时不采集任何
+# 主机（安全默认：绝不误采全网）。
 # 也可用环境变量 AV_COLLECT_HOST_IPS 覆盖（逗号分隔），便于不改代码调整。
 AV_COLLECT_HOST_IPS = [
     ip.strip()
@@ -295,9 +272,10 @@ REPORT_CONFIG = {
 }
 
 
-# 防火墙模块：主机同步读取的 Ansible inventory 文件路径（Ansible 服务器上）。
-# 默认为 /etc/ansible/hosts；若 [windows] 组在其他文件（如动态 inventory），在此指定：
+# 主机清单同步读取的 Ansible inventory 文件路径（Ansible 服务器上），取其中的 [windows] 组。
+# 留空则用 ANSIBLE_CONFIG['INVENTORY']；若 [windows] 组在其他文件（如动态 inventory），在此指定：
 # FW_INVENTORY_PATH = '/etc/ansible/inventory.d/windows_dynamic.ini'
+# 键名沿用防火墙模块时期的 FW_ 前缀：库里的覆盖值与系统管理的可编辑项都挂在它上面。
 FW_INVENTORY_PATH = os.environ.get('FW_INVENTORY_PATH', '')
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
@@ -339,8 +317,9 @@ ANSIBLE_CONFIG = {
     'PLAYBOOK': 'playbooks/windows_extend.yml',
     'windows_list': 'inventory.d/windows_dynamic.ini',
     'INVENTORY': 'hosts',
-    # firewall/antivirus 模块的 playbook 在控制机上的子目录（相对 WORKDIR）。
-    # 现网布局：/etc/ansible/playbooks/firewall/*.yml + /etc/ansible/playbooks/powershell/*.ps1
+    # 杀毒与主机同步的 playbook 在控制机上的子目录（相对 WORKDIR）。目录名沿用
+    # 防火墙模块时期的 firewall（现网布局 /etc/ansible/playbooks/firewall/*.yml +
+    # /etc/ansible/playbooks/powershell/*.ps1），改控制机目录时要同步改这里。
     # run_playbook 默认用它拼路径；本地 firewall/ansible、firewall/powershell 会被自动同步到此。
     'PLAYBOOK_SUBDIR': os.environ.get('VMP_ANSIBLE_PLAYBOOK_SUBDIR', 'playbooks/firewall'),
     # 系统 ansible 需挂 venv 的 site-packages 才能加载 pywinrm 等 WinRM 连接插件，
@@ -364,16 +343,7 @@ AD_CONFIG = {
     'LOG_DIR': r'D:\logs\ywops\server',
 }
 
-# 设置受信任站点（WinRM + 组策略 GPO）配置
-TRUST_SITE_CONFIG = {
-    'HOST': '192.168.2.86',
-    'NETBIOS': 'hp4307',
-    'USERNAME': 'bakadmin',
-    # 生产环境请通过环境变量覆盖
-    'PASSWORD': os.environ.get('VMP_TRUST_SITE_PASSWORD', '1qazxsw@'),
-    # 文件日志目录（与原运维脚本保持一致）
-    'LOG_DIR': r'D:\logs\ywops\trust_site',
-}
+# 受信任站点设置（WinRM + 组策略 GPO）已于 2026-12 下线，TRUST_SITE_CONFIG 随之删除。
 
 # Application definition
 
@@ -386,13 +356,17 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'resize',
     'domain',
+    # 防火墙管理功能已于 2026-12 下线。这个应用保留下来是因为它还是两样公共设施的
+    # 归属地：主机资产表 FirewallHost（杀毒/运维分析/链路看板/服务器运维共用）与
+    # Ansible 执行器 run_playbook / AnsibleTaskRecord。应用名与表名沿用，未改名。
     'firewall',
     'antivirus',
     'opsanalysis',
     # 服务器运维：可写的批量执行器。刻意与 opsanalysis 分开——后者全程只读，
     # 把"能删东西"的模块塞进去会让那条只读红线失去边界（详见 serverops/models.py）
     'serverops',
-    # 链路看板：首页可视化调用链 + 每 5 分钟批量探活。只读展示，自身不下发任何变更。
+    # 链路看板：首页可视化调用链 + 每 5 分钟批量探活。只读展示，自身不下发任何变更
+    # （唯一的写动作是把探活结论回写到主机清单的在线状态）。
     'linkboard',
     # 报表管理：按日期区间汇总运维/安全/稳定性指标并出 PDF。
     # 这一个目录就是平台全部"把数据搬出机器"的出口，评审外泄面时只看它。

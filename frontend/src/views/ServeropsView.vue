@@ -34,7 +34,7 @@ async function bootstrap() {
     ElMessage.error('控制台数据加载失败：' + e.message)
     return
   }
-  // Linux 主机在另一个 inventory 配置文件里（防火墙资产表只管 Windows），
+  // Linux 主机在另一个 inventory 配置文件里（inventory 同步只收 [windows] 组），
   // 首次读取要 SSH 控制机，故异步补齐、不阻塞首屏。
   try {
     const d = await api.get<any>('/api/v1/serverops/hosts-linux/')

@@ -238,7 +238,6 @@ def build_board():
     node_state = {x['id']: x['state'] for x in nodes}
     edges = [{'source': e['source'], 'target': e['target'], 'kind': e['kind'],
               'label': e.get('label', ''), 'confirmed': e.get('confirmed', True),
-              'last_seen': e.get('last_seen', ''), 'hits': e.get('hits', 0),
               # 边的颜色跟着对端走：一端未知时不许画成"通的"
               'state': ('unknown' if node_state.get(e['target'], 'unknown') == 'unknown'
                         else node_state.get(e['target'], 'na'))}
@@ -267,10 +266,6 @@ def build_board():
     gaps = list(notes)
     # 缺口只报"少了多少、为什么少"，不在这张卡上讲道理：用户明确要求去掉成段的说明文字，
     # 但数字一个都不能省——少了披露，看的人就会把"没画"读成"没有"。
-    obs = topo['stats']['observed_detail']
-    if obs['scanned']:
-        gaps.append('观测通信近 %d 条：画入 %d 条，%d 条因对端不是平台依赖目标未画。'
-                    % (topology.OBSERVED_SCAN_LIMIT, obs['relations'], obs['unknown_peer']))
     biz = topo['stats']['business_detail']
     if biz.get('candidate'):
         gaps.append('服务登记待确认 %d 条，未画进业务归属。' % biz['candidate'])

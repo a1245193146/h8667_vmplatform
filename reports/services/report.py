@@ -39,7 +39,13 @@ from reports.services.range import Range
 
 logger = logging.getLogger(__name__)
 
-VERSION = 1
+# 口径版本。v2（2026-12）：防火墙管理模块与受信任站点功能下线，相关指标块、
+# F6、评分项与建议停用，"安全防护"维度改为考核病毒防护面。v1 与 v2 的综合得分
+# 不可直接比较；compare 只比 numbers 里的同口径指标，刻意不比总分。
+VERSION = 2
+CALIBER_NOTE = ('口径版本 v2：防火墙管理与受信任站点功能已于 2026-12 下线，防火墙防护面、'
+                '网络阻断、策略卫生、对外暴露面、策略申请等指标不再统计，'
+                '本份综合得分与下线前（v1）的报表不可直接比较。')
 
 # 评分等级（score.py 的人话）→ 模型里的枚举。'证据不足，暂不评级' 刻意不映射：
 # 那表示"采集断了"，不是"系统差了"，把它塞成 poor 是让没数据去背黑锅。
@@ -48,8 +54,8 @@ GRADE_LEVEL = {'优秀': 'excellent', '良好': 'good', '一般': 'fair',
 LEVEL_LABEL = {'excellent': '优秀', 'good': '良好', 'fair': '一般',
                'poor': '需重点整改', '': '未评级'}
 
-# 环比看的那几个数：都是 numbers 里已存在的键（键写错不会报错，只会永远显示"—"，
-# 所以这几条由 verify_report_build.py 逐键对着真实产出断言）。
+# 环比看的那几个数：都是 numbers 里已存在的键（键写错不会报错，只会永远显示"—"）。
+# 上一期若是 v1 口径的存档，它有、本期没有的键不在这里；本表里的键两版都有。
 COMPARE = (
     ('fault_business', '业务层故障', '次', 'low'),
     ('fault_rate', '业务动作故障率', '%', 'low'),
@@ -58,16 +64,13 @@ COMPARE = (
     ('ansible_total', '自动化下发任务', '个', None),
     ('av_total', '病毒检出事件', '次', 'low'),
     ('av_unreviewed', '待人工复核检出', '件', 'low'),
-    ('fw_unprotected', '防火墙未全部开启主机', '台', 'low'),
-    ('rule_overdue', '逾期未回收临时规则', '条', 'low'),
     ('probe_runs_faulty', '整轮失败的探测', '轮', 'low'),
     ('exec_timeout', '控制机执行超时', '次', 'low'),
 )
 
-BLOCK_ORDER = ('disk_resize', 'domain', 'access', 'changes', 'rule_requests',
+BLOCK_ORDER = ('disk_resize', 'domain', 'access', 'changes',
                'execution', 'analysis', 'coverage',
-               'firewall_posture', 'blocked', 'detections', 'collect', 'rules',
-               'exposure', 'audit', 'faults', 'availability', 'exec')
+               'detections', 'collect', 'audit', 'faults', 'availability', 'exec')
 
 
 def collect(r):
@@ -160,11 +163,14 @@ def assemble(r, who=''):
     """算出完整 payload（**已过脱敏闸**）。不写库。"""
     m = collect(r)
     m['blocks'] = _order_blocks(m['blocks'])
+    # 口径说明进 gaps：页面与 PDF 的"口径说明"区是读者唯一会看到这句话的地方。
+    m['gaps'] = list(m['gaps']) + [CALIBER_NOTE]
     sc = score_svc.build(m)
     ad = advice_svc.build(m, sc)
     p = r.previous()
     payload = {
         'version': VERSION,
+        'caliber_note': CALIBER_NOTE,
         'period': {
             'start': r.start.isoformat(), 'end': r.end.isoformat(), 'days': r.days,
             'label': '%s ~ %s' % (r.start, r.end),

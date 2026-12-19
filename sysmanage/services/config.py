@@ -92,11 +92,11 @@ EDITABLE = [
     ('ANSIBLE_CONFIG.USERNAME', 'ansible', 'str', True, '控制机 SSH 账号', None),
     ('ANSIBLE_CONFIG.PASSWORD', 'ansible', 'str', True, '控制机 SSH 密码', None),
 
-    # ---- 防火墙 ----
-    ('FW_INTERNAL_CIDRS', 'fw', 'list', False,
-     '内网网段前缀（用于外部 IP 判定），按企业实际补充', None),
-    ('FW_INVENTORY_PATH', 'fw', 'str', False,
-     '防火墙主机同步读取的 inventory 路径；留空用 /etc/ansible/hosts', ''),
+    # ---- 主机清单 ----
+    # 键名保留 FW_ 前缀：库里的覆盖值与配置审计历史都挂在它上面，改名会让已保存的覆盖失效。
+    # 防火墙管理模块 2026-12 下线后，FW_INTERNAL_CIDRS 这一项已删除（迁移里同步清掉其覆盖行）。
+    ('FW_INVENTORY_PATH', 'host', 'str', False,
+     '主机清单同步读取的 inventory 路径（取其中的 [windows] 组）；留空用默认 inventory', ''),
 
     # ---- 病毒检测 ----
     ('AV_QUARANTINE_ROOT', 'av', 'str', False,
@@ -142,8 +142,8 @@ GROUP_LABELS = {
     'llm': '大模型',
     'ops': '运维分析',
     'ansible': 'Ansible 控制机',
+    'host': '主机清单',
     'av': '病毒检测',
-    'fw': '防火墙',
     'report': '报表',
     'system': '平台',
 }

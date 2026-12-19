@@ -21,7 +21,9 @@ export interface BoardNode {
   bucket: string
 }
 
-export type EdgeKind = 'declared' | 'observed' | 'business'
+// 边只有两种来源：declared=配置声明的依赖，business=业务归属。
+// 原第三种 observed（观测通信）取自已下线的防火墙模块，2026-12 起不再产生。
+export type EdgeKind = 'declared' | 'business'
 
 export interface BoardEdge {
   source: string
@@ -29,8 +31,6 @@ export interface BoardEdge {
   kind: EdgeKind
   label: string
   confirmed: boolean
-  last_seen: string
-  hits: number
   state: ProbeState
 }
 

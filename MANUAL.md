@@ -3,6 +3,9 @@
 > **界面变更(2026-10-24)**:全站切换为新版前端(Vue 3 SPA),入口 `/app/`(访问根路径 `/` 也会自动跳转)。
 > 旧模板页面全部 302 到新界面;Django Admin(`/admin/`)、退出(`/logout/`)、报表 PDF/打印页保持原样。
 > 本手册其余章节描述的**后端行为、部署步骤、Celery 双队列、FAQ 排查**全部继续适用。
+>
+> **功能下线(2026-12)**:防火墙管理与受信任站点两个功能已删除(页面、接口、定时任务),旧地址返回 404;
+> 数据表暂留,主机清单改由「系统管理 → 主机清单」维护(§5.8)。升级步骤见 §4 步骤 5,存档说明见 §10。
 
 ## 1. 项目简介
 虚拟机磁盘扩容平台 v2.0 是一个面向企业内网环境的自动化运维工具，旨在简化 vCenter 虚拟机的磁盘扩容流程。
@@ -18,8 +21,8 @@
 - 关机处理：支持关机状态下的磁盘扩容，并提供后续操作提示。
 - 快照检测：自动检测虚拟机快照，存在快照时拒绝操作以保证数据安全。
 
-除扩容主线外，平台还提供防火墙策略下发与采集、Windows 服务器运维、防病毒数据汇总、
-链路看板（依赖系统探活大屏）与报表管理（区间运行/安全评估 + 可导出 PDF）。详见 §5.6、§5.7。
+除扩容主线外，平台还提供 Windows 服务器运维、防病毒数据汇总、主机清单管理、
+链路看板（依赖系统探活大屏）与报表管理（区间运行/安全评估 + 可导出 PDF）。详见 §5.6～§5.8。
 
 ## 2. 系统架构
 平台基于 Django 6.0 框架开发，结合 Celery 实现异步任务调度，使用 Redis 作为消息中间件。
@@ -91,6 +94,18 @@ python manage.py createsuperuser  # 按提示创建管理员账号
 `0001_initial` 撞车，撞了就是 `Migration conflict` 起不来）。
 新增的四张表：链路看板的拓扑与探测留痕、报表快照、系统配置覆盖项。
 
+**2026-12 下线防火墙管理与受信任站点之后的升级**，同样只需要 `python manage.py migrate`。这次带两个迁移——
+`sysmanage.0002`（配置分组 `fw` 改为 `host`，并删掉已下线配置项 `FW_INTERNAL_CIDRS` 的覆盖行）与
+`firewall.0002`（主机表的后台显示名），**都只改选项、不动表结构、不删任何表**。迁移完必须重启
+web、两个 worker 与 beat：8 条 `fw-*` 定时任务已从调度表删除，但调度表是进程启动时读入的，
+旧的 beat 不重启会继续投递它们，旧的 worker 也还跑着已删除的采集代码。
+控制机上 `playbooks/firewall/` 里防火墙自己的 playbook 与脚本（`collect_*.yml`、`deploy_rule.yml`、
+`remove_rule.yml`、`enable_logging.yml`、`protect_mgmt.yml`、`set_profile.yml` 及对应的
+`Collect-Fw*.ps1`、`New-FwRule.ps1`、`Remove-FwRule.ps1` 等）不再被调用，可以手动清理；
+`av_*.yml`、`Av-*.ps1` 与 `sync_inventory_hosts.yml` 仍在使用，必须保留。
+如果模块在现网实际启用过，各 Windows 主机上还会有它下发的东西——名为 `AUTO-ITOPS-*` 的防火墙规则、
+防火墙日志与审核策略设置。平台不再维护它们，也不在下线过程中改动任何主机；需要清理时走服务器运维逐台处理。
+
 ### 步骤 6：静态文件（**不要执行 collectstatic**）
 本项目刻意**没有配置 `STATIC_ROOT`**，`python manage.py collectstatic` 会直接报
 `ImproperlyConfigured`。静态资源放在各应用的 `static/<app>/` 目录下，由
@@ -127,13 +142,13 @@ celery -A h8667_vmplatform worker -l info -P solo -Q vmp
 celery -A h8667_vmplatform worker -l info -P solo -Q vmp_fast
 ```
 问答任务（`serverops.chat_reply`）由 `CELERY_TASK_ROUTES` 路由到独立的 `vmp_fast` 队列。
-为什么拆开：主 worker 是 solo 串行，批量下发单次最长 30 分钟，报表聚合/防火墙采集也动辄
+为什么拆开：主 worker 是 solo 串行，批量下发单次最长 30 分钟，报表聚合/病毒采集也动辄
 几分钟——问答和它们共队列时会被压在队头，页面上"思考中"转几分钟，运维只能刷新碰运气。
 两个 solo 进程各串行各的，批量再久问答也能在 10~60 秒内返回。
 **忘起这个 worker 的症状**：提问后永远"思考中"，20 分钟后页面报"仍没有结果"——
 排查方法见 §8 FAQ。改完路由后 web、两个 worker、beat 都要重启。
 
-再开一个终端启动定时调度（看板探活、采集留痕清理都靠它，不启则首页看板只显示上一次的结果、不再刷新）：
+再开一个终端启动定时调度（看板探活、病毒采集、主机清单同步、留痕清理都靠它，不启则首页看板只显示上一次的结果、不再刷新）：
 ```bash
 celery -A h8667_vmplatform beat -l info
 ```
@@ -195,7 +210,7 @@ gunicorn h8667_vmplatform.wsgi:application -b 0.0.0.0:8000 -w 4
 （`resize/index.html` 里 `{% include 'linkboard/_board.html' with mode='home' %}`，两边共用，不会出现首页和大屏算出两套结果）。
 
 - **看什么**：运维平台与被依赖系统之间的调用关系（vCenter、Ansible 控制机、Redis、MySQL、SSO、
-  防病毒、防火墙采集等），节点连线状态由最近一轮探测结果着色。
+  防病毒等），节点连线状态由最近一轮探测结果着色。
 - **怎么摆**：节点不用力导向随机铺，而是按**层级**定列（列号在 `linkboard/services/topology.py` 里算，
   前端只负责摆）：从左到右是 平台自身 → 控制机与基础设施 → 控制机触达的目标 → 业务应用；
   同一列里离线排最上方，一列放不下就往右另起一列（仍在同一层级带内）。
@@ -204,10 +219,10 @@ gunicorn h8667_vmplatform.wsgi:application -b 0.0.0.0:8000 -w 4
   前端只按后端给的串分组，不自己再切一遍 IP），点名写成 `10.3.1.0/24（70 台）`，颜色取这一片里最坏的一档
   ——有一台离线就整片显示红，不会让人以为"这段全好"。**点这个网段点才平铺**，平铺上限 `EXPAND_CAP = 60` 台，
   超出的部分仍留一个 `（其余 N 台）` 的点接边，不凭空消失；段内主机在右侧"节点明细"里仍然是一台一行，
-  图少画了但明细一条不少。图下面那一行随时写着"折成几段共几台 / 超上限几台 / 观测通信几条没画"。
+  图少画了但明细一条不少。图下面那一行随时写着"折成几段共几台 / 超上限几台"。
   归桶只认 host + IPv4：控制机、基础设施、业务服务本来就没几个，折了反而看不清；IPv6 之类的地址不归桶、单独画。
-- **观测通信默认不画**：那条虚线证明的是主机之间的流量，不是平台依赖，上百台机器互访画进图就成毛线团，
-  所以默认关；图例上的复选框勾上即画（折叠后落在同一个点上的边不画，条数照样报在图下面）。
+- **不画主机之间的通信**：原来的"观测通信"虚线取自防火墙模块的通信关系采集，该模块 2026-12 下线后没有数据来源，
+  图例上的开关已删除。图上只剩两种边：实线是配置声明的依赖，点线是业务归属。
 - **放大到整屏**：大屏页右上有这个开关，打开后图占到约四分之三屏宽、高度贴着视口（更高的容器每列能放更多行），
   下面两块（趋势线与口径说明）收起，右侧告警与明细留在原位；首页没有这个开关。
   装不下的部分靠图的拖动与滚轮缩放看。展开过网段时会出现"收起全部网段"，点一下回到折叠视图。
@@ -219,6 +234,9 @@ gunicorn h8667_vmplatform.wsgi:application -b 0.0.0.0:8000 -w 4
   PDF 是给人当附件读的，报告正文里的口径句一句没删。
 - **怎么探**：由 beat 定时投递 `linkboard.tasks.probe.probe_round_task`，在 **Ansible 控制机上批量 TCP 连接探测**
   （脚本内部 `/dev/tcp` 并行探多个 ip:port），每轮结果落库留痕。首页边缘列轮播告警与最近探测结果。
+- **纳管主机的在线状态**：每轮探活后把结论回写到主机清单（`FirewallHost.is_online`），「系统管理 → 主机清单」
+  与服务器运维里显示的在线/离线即来源于此。只更新**启用中**的主机；结果为"无法判定"的不改状态，
+  免得一次探测失败把一批主机刷成离线。
 - **节奏**：`SYS_PROBE_INTERVAL_MIN`（默认 5 分钟，环境变量 `VMP_SYS_PROBE_INTERVAL_MIN`）**只能把节奏放慢，不能加快**。
   真实上限由 settings 里 `CELERY_BEAT_SCHEDULE['lb-probe-round']` 的 `*/5` 决定——crontab 在 settings 导入期就求值了，
   而数据库里的覆盖值要等 `sysmanage.apps.ready()` 之后才有；写进 schedule 会变成"改了不生效但界面装作能改"。
@@ -235,8 +253,11 @@ gunicorn h8667_vmplatform.wsgi:application -b 0.0.0.0:8000 -w 4
 
 - **流程**：列表页填区间 →「生成报表」→ **视图只建一行 pending 并投递 Celery，立刻返回**（页面永不算账）→
   worker 跑完写入 `ReportSnapshot` → 详情页 4 秒轮询状态，定稿后六节齐全。
-- **六节内容**：运行概况与综合评分、运维成效（处置量/及时率）、安全问题（病毒、违规外联、防火墙下发失败等）、
+- **六节内容**：运行概况与综合评分、运维成效（处置量/及时率）、安全问题（病毒检出与处置、采集健康、安全操作审计）、
   稳定性与故障次数、图表（TOP 榜与趋势）、下一步建议。建议是**纯规则模板**生成的，不涉及任何 LLM 调用。
+- **口径版本**：现行口径为 v2（2026-12）。防火墙管理模块下线后，防火墙防护面、网络阻断、策略卫生、
+  对外暴露面四块与故障口径里的 F6（防火墙策略下发失败）一并取消，"安全防护"维度只考核病毒防护面。
+  每份报表都记着自己生成时的口径版本；下线前定稿的旧报表原样保留，不按新口径重算。
 - **口径纪律**：分母为 0 的指标显示`不可统计`，既不折算成 0% 也不折算成满分；状态未知的主机既不计入分子也不计入分母。
   每份报表带「数据指纹」，同一区间重复生成对不上就是数据被动过。
 - **重复生成**：同区间已有定稿时默认**复用并直接跳转**，不会重复算；确实要覆盖，勾「强制重新生成」。
@@ -247,6 +268,21 @@ gunicorn h8667_vmplatform.wsgi:application -b 0.0.0.0:8000 -w 4
   已知值闸（把 `ANSIBLE_CONFIG.PASSWORD`、`OPS_LLM_CONFIG.API_KEY`、`SECRET_KEY`、数据库口令等**明文值**逐个比对，
   命中即抛错拒绝出件）。打码处数会在页面和 PDF 上显式回报，不静默。
   报表与 PDF 是这个平台**唯一的对外出口**，所以这里是零容忍位；配置页里那些凭据字段本身是只写不可读的。
+
+### 5.8 主机清单（系统管理 → 主机清单）
+`/app/sysmanage` 的「主机清单」标签页，维护全平台共用的主机资产表 `FirewallHost`（表名带 Firewall 是历史原因：
+它原属防火墙模块）。杀毒的采集白名单、运维分析的资产查询、链路看板的探活清单、服务器运维的主机选择都读这张表，
+它一旦失真，四处一起失真。防火墙管理功能 2026-12 下线后，这张表的维护入口就在这里。
+
+- **数据从哪来**：只有一个来源——Ansible inventory 的 `[windows]` 组。beat 每天 02:00 自动同步
+  （`host-sync-inventory`），页面上的「同步 inventory」可立即触发（提交 Celery 任务，不在请求里连控制机；
+  结果看「执行留痕」，页面顶部显示最近一次同步的状态与时间）。同步只做新增与更新：inventory 里消失的主机
+  **不会**被删除或自动停用，避免 inventory 的一次误读把一批主机从病毒采集与探活里摘掉。
+- **启用 / 停用**（仅管理员）：停用只改标记，不从清单删除。停用后该主机退出病毒采集与链路探活，
+  也不再出现在服务器运维的主机选项里。每次启停写入配置审计（谁、何时、哪台、启用↔停用）。
+- **在线状态**：来自链路看板每轮探活的回写（见 §5.6），不是实时探测。
+- **Linux 主机不在这张表里**：Linux 机器在控制机另一个 inventory 文件中，由服务器运维控制台打开时异步读取补齐。
+- **权限**：查看需登录；同步与启停仅管理员（SSO 角色「兼职信息化管理员」）。Django Admin 里也可直接编辑，仅作兜底。
 
 ## 6. Django Admin 管理
 - 路径：访问 /admin/。
@@ -286,8 +322,9 @@ h8667_vmplatform/
 │   └── templates/reports/             # report_index.html、report_detail.html（打印页复用同一份 + print_mode）
 └── sysmanage/                         # 系统管理：配置白名单 EDITABLE、ExecLog 留痕、脱敏 redact.py
 ```
-此外还有 `firewall/`（策略下发与采集）、`serverops/`（可写的服务器运维通道）、
-`opsanalysis/`（**只读**分析，禁止 reload/构建/启停 supervisor）、`antivirus/`、`domain/`。
+此外还有 `firewall/`（主机资产与 Ansible 执行层；包名沿用，防火墙策略功能已于 2026-12 下线，见 §10）、
+`serverops/`（可写的服务器运维通道）、`opsanalysis/`（**只读**分析，禁止 reload/构建/启停 supervisor）、
+`antivirus/`、`domain/`。
 
 ## 8. 常见问题 (FAQ)
 - Q: Celery Worker 启动后任务不执行？
@@ -344,6 +381,13 @@ h8667_vmplatform/
   - A: 管理员权限由 SSO 角色自动判定。用户的 roles_name 中包含「兼职信息化管理员」即自动拥有审批权限，无需手动配置。如需调整，请在 SSO 系统中修改用户角色。
 - Q: 环境不匹配（如 Linux 运行 Windows 包）？
   - A: 请在具有相同架构的联网 Linux 环境中重新运行 pip download 命令准备离线包。
+- Q: 打开 `/firewall/…` 或 `/trustsite/…` 是 404，菜单里也找不到防火墙和受信任站点了？
+  - A: 这两个功能已于 2026-12 下线，旧地址**刻意不跳转**——跳到别的页面会让人以为"功能还在，只是换了地方"。
+    主机清单请到「系统管理 → 主机清单」（§5.8）；历史数据仍在库里，见 §10。
+- Q: beat 或 worker 日志里还在出现 `firewall.tasks.collection.…`、`firewall.tasks.lifecycle.…` 的任务？
+  - A: 说明进程还是下线前启动的。调度表是 beat 启动时读入的，不重启就会继续投递已删除的任务，
+    日志表现为 `Received unregistered task`；没重启的旧 worker 则会继续跑已删除的采集代码。
+    先确认 `python manage.py migrate` 已执行，再把 web、两个 worker、beat 全部重启。
 
 ## 9. 看板与报表的配置项
 
@@ -385,3 +429,40 @@ h8667_vmplatform/
 
 注意：这些改动只影响**之后**生成的报表。已经定稿的报表把它生成那一刻的口径冻在 payload 里
 （详情页"本期明细口径"就是那份快照），不会出现"改了配置，上个月的报告跟着变"。
+
+## 10. 下线功能的存档表
+
+防火墙管理与受信任站点功能 2026-12 下线时，运维决定**先不删表**。下面这些表留在库里，但已经没有任何代码
+读写它们，后台也不显示。模型类以「已下线·占位」的形式留在源码里，只为保住表结构——**不要删改这些类**：
+删掉或改动它们，下一次 `makemigrations` 就会生成删表/改表迁移，`migrate` 一执行数据就没了。
+
+| 表 | 原用途 | 占位模型 |
+| --- | --- | --- |
+| `firewall_firewallevent` | 防火墙日志 / 安全事件明细（通常是最大的一张） | `firewall.models.FirewallEvent` |
+| `firewall_firewallrule` | 主机防火墙规则 | `firewall.models.FirewallRule` |
+| `firewall_firewallrulerequest` | 防火墙策略申请 | `firewall.models.FirewallRuleRequest` |
+| `firewall_firewallauditlog` | 防火墙操作审计 | `firewall.models.FirewallAuditLog` |
+| `firewall_communicationrelation` | 主机对外通信关系 | `firewall.models.CommunicationRelation` |
+| `firewall_dailyfirewallstat` | 每日事件汇总 | `firewall.models.DailyFirewallStat` |
+| `resize_trustsitetask` | 受信任站点设置任务 | `resize.models.TrustSiteTask` |
+
+同一个应用里的 `firewall_firewallhost`（主机资产表）与 `firewall_ansibletaskrecord`（Ansible 任务记录）
+**不在此列**，它们仍在被杀毒、运维分析、链路看板、服务器运维使用（见 §5.8）。
+
+确认数据可弃之前，先导出一份存档（事件明细表可能很大，是否只导结构加近期数据按合规要求定）：
+
+```bash
+mysqldump -u <用户> -p <库名> \
+  firewall_firewallevent firewall_firewallrule firewall_firewallrulerequest \
+  firewall_firewallauditlog firewall_communicationrelation firewall_dailyfirewallstat \
+  resize_trustsitetask > firewall_trustsite_archive_$(date +%F).sql
+```
+
+导出文件含内网 IP、进程路径、申请人姓名，按含敏感信息的备份同等保管。
+
+确认可以清数据时再删表，步骤：删除上表对应的模型类 → `python manage.py makemigrations firewall resize`
+（应当只生成 `DeleteModel`，出现别的操作就停下来核对）→ 先在测试库演练 → `migrate`。
+
+整个 `firewall` 应用（连同主机资产表）目前**不能删**：`antivirus`、`opsanalysis` 的迁移依赖 `firewall.0001`，
+外键指向 `firewall.firewallhost`。要删它，得先把主机资产表迁到别的应用并改写这两个应用的依赖，
+是另一项独立的工作。

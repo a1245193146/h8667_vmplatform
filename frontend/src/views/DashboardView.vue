@@ -72,12 +72,10 @@ const STATE_TEXT: Record<string, string> = {
 }
 const KIND_TEXT: Record<string, string> = {
   declared: '配置声明',
-  observed: '观测通信',
   business: '业务归属',
 }
 const KIND_DASH: Record<string, number[] | undefined> = {
   declared: undefined,
-  observed: [6, 4],
   business: [2, 4],
 }
 
@@ -167,8 +165,6 @@ function renderTopo() {
               `<b>${esc(KIND_TEXT[e.kind] || e.kind)} 边</b>`,
               `${esc(e.source)} → ${esc(e.target)}`,
               e.label ? esc(e.label) : '',
-              e.last_seen ? `最近观测：${esc(e.last_seen)}` : '',
-              e.hits ? `命中 ${e.hits} 次` : '',
             ]
               .filter(Boolean)
               .join('<br/>')
@@ -209,7 +205,7 @@ function renderTopo() {
                 color: STATE_COLOR[e.state] || STATE_COLOR.unknown,
                 width: e.kind === 'business' ? 2 : 1.4,
                 type: KIND_DASH[e.kind] || 'solid',
-                opacity: e.kind === 'observed' ? 0.45 : 0.8,
+                opacity: 0.8,
                 curveness: 0.08,
               },
               raw: e,
@@ -297,10 +293,11 @@ const caveatSections = computed(() => {
       title: '拓扑图例',
       items: [
         '实线 = 配置声明的依赖（平台 → 基础设施 / 控制机 → 各目标）。',
-        '虚线 = 防火墙通信关系里观测到的真实通信（仅出站方向，LISTEN 行不画）。',
         '点线 = 业务归属（仅已确认登记的应用；待确认的不画，避免假告警）。',
         '边的颜色跟随对端状态；对端无法判定时边也是灰色，不画成"通的"。',
         `纵向分组按 /24 网段桶折叠；节点分列由配置声明的跳数（tier）决定。`,
+        '本图不画"主机之间的实际通信"：这类观测原先取自防火墙模块的通信关系采集，'
+          + '该模块已于 2026-12 下线，目前没有数据来源。',
       ],
     },
   ]

@@ -57,10 +57,9 @@
                                 <span class="dot" style="background:#9aa0a6;opacity:.55"></span>无法判定</span>
                             <span class="ms-2" title="线只表示这条关系的来源；粗细一律相同，不编码流量大小">
                                 <span class="line"></span>配置声明</span>
-                            <label class="mb-0" title="观测通信证明的是主机之间的流量，不是平台的依赖，所以默认不画">
-                                <span class="line dashed"></span>
-                                <input type="checkbox" id="lb-observed"> 观测通信</label>
                             <span title="应用部署在哪台主机，只画已确认的"><span class="line dotted"></span>业务归属</span>
+                            <small class="text-muted" title="这类观测原先取自防火墙模块的通信关系采集，该模块已于 2026-12 下线，目前没有数据来源">
+                                不画主机之间的实际通信</small>
                         </div>
                     </div>
                     <div id="lb-graph" class="lb-graph"></div>
@@ -137,7 +136,6 @@
     .lb-legend { display: flex; flex-wrap: wrap; gap: .75rem; font-size: .8rem; color: var(--vmp-muted, #6b6b6b); }
     .lb-legend .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
     .lb-legend .line { display: inline-block; width: 26px; height: 0; margin-right: 4px; vertical-align: 3px; border-top: 2px solid #8a8a8a; }
-    .lb-legend .line.dashed { border-top-style: dashed; }
     .lb-legend .line.dotted { border-top-style: dotted; }
     .lb-graph { width: 100%; height: 520px; }
     .lb-board-home .lb-graph { height: 420px; }
@@ -173,14 +171,14 @@
     // ServiceRegistry.canonical_name，那是自由文本，不能当 HTML 用。
     var API = '{% url "lb_api_board" %}';
     var COLOR = { up: '#5c7a4e', down: '#c0504d', unknown: '#9aa0a6', na: '#bcae98' };
-    var KINDLINE = { declared: 'solid', observed: 'dashed', business: 'dotted' };
+    var KINDLINE = { declared: 'solid', business: 'dotted' };
     var graph = null, trend = null, tickerIdx = 0;
     // 每页 10 条：一屏能扫完，又不至于两下就翻过去。
     var NODE_PAGE = 10, nodeRows = [], nodePage = 0, nodeHover = false;
     // 生产环境纳管主机上百台，全部平铺进图必然糊成一团：默认按 /24 网段折叠成一个桶，
     // 点桶才平铺。EXPAND_CAP 是平铺上限——桶里机器再多也不该一次画一百个点，
     // 但"没画多少"必须写在图下面，否则看的人以为那个网段只有这么多台。
-    var EXPAND_CAP = 60, expanded = {}, showObserved = false;
+    var EXPAND_CAP = 60, expanded = {};
     // 放大/退出放大、窗口变化都要按新的容器尺寸重算列宽，但要复用最后一次载荷，
     // 不能为了重画再打一次聚合查询。
     var LAST = null;
@@ -353,35 +351,27 @@
     }
 
     function foldEdges(edges, idMap, present) {
-        // 观测通信默认整类不画：它连的是主机↔主机，不是平台的依赖
-        // （topology 文件头自己就这么说），画上去只会把图变成毛线团。
-        var out = [], seen = {}, obsSkipped = 0, obsInner = 0;
+        var out = [], seen = {};
         edges.forEach(function (e) {
-            if (e.kind === 'observed' && !showObserved) { obsSkipped += 1; return; }
             var s = idMap[e.source] || e.source, t = idMap[e.target] || e.target;
             if (!present[s] || !present[t]) return;
             if (s === t) {
-                // 折叠后端点进了同一个点：这根线自己连自己，画出来没有意义，
-                // 但"段内还有几条没画"要报出来，否则看的人以为这个网段里没有互访。
-                if (e.kind === 'observed') obsInner += 1;
+                // 折叠后端点进了同一个点：这根线自己连自己，画出来没有意义。
                 return;
             }
             var sig = e.kind + '|' + s + '|' + t, prev = seen[sig];
             if (prev) {
                 // 折叠后多条边并成一条：重复的线没有信息量，但状态要取最坏的。
                 prev.merged += 1;
-                prev.hits += (e.hits || 0);
                 if (prev.state !== 'down' && e.state === 'down') prev.state = 'down';
                 return;
             }
-            var copy = {source: s, target: t, kind: e.kind, label: e.label,
-                        last_seen: e.last_seen, hits: e.hits || 0, state: e.state,
+            var copy = {source: s, target: t, kind: e.kind, label: e.label, state: e.state,
                         merged: 1, folded: s !== e.source || t !== e.target};
             seen[sig] = copy;
             out.push(copy);
         });
-        return {edges: out, obsSkipped: obsSkipped, obsInner: obsInner,
-                observed: out.filter(function (e) { return e.kind === 'observed'; }).length};
+        return {edges: out};
     }
 
     function graphNote(f, dropped, fe) {
@@ -393,12 +383,6 @@
         }
         if (dropped) {
             parts.push('展开段超 ' + EXPAND_CAP + ' 台的 ' + dropped + ' 台并入网段点');
-        }
-        if (fe.observed) {
-            parts.push('观测通信已画 ' + fe.observed + ' 条'
-                       + (fe.obsInner ? '，段内 ' + fe.obsInner + ' 条不画' : ''));
-        } else if (fe.obsSkipped) {
-            parts.push('观测通信 ' + fe.obsSkipped + ' 条默认不画');
         }
         return parts.join(' · ');
     }
@@ -488,7 +472,7 @@
                     color: e.state === 'down' ? COLOR.down
                          : (e.state === 'unknown' ? '#b8b8b8' : COLOR.up),
                     type: KINDLINE[e.kind] || 'solid',
-                    width: 1.6, curveness: e.kind === 'observed' ? 0.12 : 0.04,
+                    width: 1.6, curveness: 0.04,
                     opacity: e.state === 'unknown' ? 0.45 : 0.8
                 },
                 lb: e
@@ -520,11 +504,10 @@
                         return lines.join('\n');
                     }
                     var e = p.data.lb;
-                    var k = { declared: '配置声明的依赖', observed: '观测到的通信', business: '业务归属' };
+                    var k = { declared: '配置声明的依赖', business: '业务归属' };
                     var out = [k[e.kind] || e.kind, e.label || ''];
                     if (e.folded) out.push('端点已折叠到网段');
                     if (e.merged > 1) out.push('折叠了 ' + e.merged + ' 条同类边');
-                    if (e.last_seen) out.push('最近观测：' + e.last_seen + '（累计 ' + e.hits + ' 次）');
                     return out.filter(Boolean).join('\n');
                 }
             },
@@ -720,11 +703,6 @@
         };
     }
 
-    var obsBtn = document.getElementById('lb-observed');
-    obsBtn.onchange = function () {
-        showObserved = !!obsBtn.checked;
-        if (LAST) renderGraph(LAST);
-    };
     document.getElementById('lb-collapse').onclick = function () {
         expanded = {};
         if (LAST) renderGraph(LAST);

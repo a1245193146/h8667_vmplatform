@@ -1,7 +1,18 @@
-# 由 SPEC-firewall.md §1 冻结定义实现
+# 主机资产表 + Ansible 任务记录，以及已下线的防火墙功能的占位模型。
+# 应用名、包名仍叫 firewall（改名的代价见 FirewallHost 上方注释）。
 from django.db import models
 
 
+# 纳管主机资产表。原属防火墙模块；防火墙功能 2026-12 下线后它成为全平台共用的主机清单
+# （杀毒白名单、运维分析的资产查询、链路看板的探活清单、服务器运维的主机选择都读它），
+# 所以类名、表名、应用名都没改——改名要动迁移历史与两个应用的外键依赖，不值得。
+#
+# 各字段的现状：
+#   is_online            由链路看板的探活回写（linkboard/services/probe.py），每轮探活后更新。
+#   last_collection_time / last_ansible_status / firewall_status / profiles_detail
+#                        原由防火墙状态采集维护，现在不再更新，停在停采那一刻的值上。
+#                        列保留是因为运维决定暂不删表删列；新代码不要再读它们做判断。
+# 数据来源：host_inventory.sync_hosts_from_inventory（beat 每日 02:00 + 手动同步）。
 class FirewallHost(models.Model):
     hostname = models.CharField(max_length=128, verbose_name='主机名')
     ip = models.GenericIPAddressField(unique=True, verbose_name='IP')
@@ -19,15 +30,24 @@ class FirewallHost(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        verbose_name = '防火墙主机'
-        verbose_name_plural = '防火墙主机'
+        verbose_name = '纳管主机'
+        verbose_name_plural = '纳管主机'
         indexes = [models.Index(fields=['firewall_status']), models.Index(fields=['department'])]
 
     def __str__(self):
         return f'{self.hostname}({self.ip})'
 
 
+# =========================================================================== 已下线功能的占位模型
+# 防火墙管理模块已于 2026-12 下线：页面、接口、定时采集、规则下发、审计写入全部删除。
+# 运维决定【暂不删表】——下面 6 个模型对应的表原样留在库里，于是这些类必须继续存在：
+#   - 不注册进 Django admin，不被任何页面/接口/任务读写；
+#   - 定义必须与表结构保持一致：删掉或改动它们，makemigrations 会生成删表/改表迁移，
+#     下一次 migrate 就把数据清掉了。确认数据可弃之前不要动。
+# 确认可以清数据时：删除这 6 个类 → makemigrations 生成 DeleteModel → 执行 migrate
+# 即删表；执行前按 MANUAL.md「下线功能的存档表」一节先导出存档。
 class FirewallEvent(models.Model):
+    """【已下线·占位】原防火墙日志/安全事件，仅用于保住表结构。"""
     host = models.ForeignKey(FirewallHost, on_delete=models.CASCADE, related_name='events')
     timestamp = models.DateTimeField(verbose_name='事件时间')
     action = models.CharField(max_length=10, choices=(('DROP','DROP'),('ALLOW','ALLOW')))
@@ -56,6 +76,7 @@ class FirewallEvent(models.Model):
 
 
 class FirewallRule(models.Model):
+    """【已下线·占位】原主机防火墙规则，仅用于保住表结构。"""
     host = models.ForeignKey(FirewallHost, on_delete=models.CASCADE, related_name='rules')
     rule_name = models.CharField(max_length=255, verbose_name='规则名')
     display_name = models.CharField(max_length=255, blank=True, default='')
@@ -95,6 +116,7 @@ class FirewallRule(models.Model):
 
 
 class FirewallRuleRequest(models.Model):
+    """【已下线·占位】原防火墙策略申请，仅用于保住表结构。"""
     host = models.ForeignKey(FirewallHost, on_delete=models.CASCADE, related_name='rule_requests')
     application = models.CharField(max_length=255, verbose_name='应用名称')
     program = models.CharField(max_length=500, blank=True, default='')
@@ -126,6 +148,12 @@ class FirewallRuleRequest(models.Model):
 
 
 class AnsibleTaskRecord(models.Model):
+    """一次 playbook 任务的业务记录（含状态与全量 output）。
+
+    杀毒、运维分析、主机同步经 run_playbook 下发的每一次都在这里有一行；
+    与 sysmanage.ExecLog 的分工见那边：ExecLog 是"一条命令"的技术留痕，
+    本表是"一次任务"的业务记录，两者用 task_ref 关联。
+    """
     task_ref = models.CharField(max_length=64, unique=True)   # uuid4 hex
     name = models.CharField(max_length=128)
     playbook = models.CharField(max_length=255)
@@ -146,6 +174,7 @@ class AnsibleTaskRecord(models.Model):
 
 
 class FirewallAuditLog(models.Model):
+    """【已下线·占位】原防火墙操作审计，仅用于保住表结构。"""
     username = models.CharField(max_length=100)
     host = models.ForeignKey(FirewallHost, null=True, blank=True, on_delete=models.SET_NULL)
     action = models.CharField(max_length=50)   # enable_firewall/disable_firewall/create_rule/delete_rule/approve/reject/collect/recycle/sync_hosts
@@ -166,6 +195,7 @@ class FirewallAuditLog(models.Model):
 
 
 class CommunicationRelation(models.Model):
+    """【已下线·占位】原主机对外通信关系，仅用于保住表结构。"""
     host = models.ForeignKey(FirewallHost, on_delete=models.CASCADE, related_name='communications')
     program = models.CharField(max_length=500, blank=True, default='')
     process_name = models.CharField(max_length=255, blank=True, default='')
@@ -191,6 +221,7 @@ class CommunicationRelation(models.Model):
 
 
 class DailyFirewallStat(models.Model):
+    """【已下线·占位】原每日防火墙事件汇总，仅用于保住表结构。"""
     host = models.ForeignKey(FirewallHost, on_delete=models.CASCADE, related_name='daily_stats')
     date = models.DateField()
     drop_count = models.IntegerField(default=0)

@@ -252,6 +252,7 @@ def run_round(initiated_by='system'):
     run.error = redact_text('%s %s' % (error, (err or '')[:400]), long_b64=False)[:2000]
     run.save(update_fields=['up_count', 'down_count', 'unknown_count', 'duration_ms',
                             'status', 'error', 'probe_source'])
+    host_synced = _write_back_host_online(rows)
     try:
         from sysmanage.models import ExecLog
         run.exec_log_id = (ExecLog.objects.filter(task_ref='lb-run:%d' % run.id)
@@ -262,4 +263,37 @@ def run_round(initiated_by='system'):
         logger.warning('探活轮次回填 exec_log_id 失败（忽略）', exc_info=True)
     return {'run_id': run.id, 'status': status, 'up': up, 'down': down, 'unknown': unknown,
             'duration_ms': duration, 'mode': mode, 'ctrl': _ctrl_state(run.id),
-            'notes': notes, 'over_cap': len(over_cap)}
+            'notes': notes, 'over_cap': len(over_cap),
+            'host_online_synced': host_synced}
+
+
+def _write_back_host_online(rows):
+    """把纳管主机的探活结论回写到主机清单（FirewallHost.is_online），返回更新行数。
+
+    防火墙状态采集下线（2026-12）后，主机表没有别的途径更新在线状态；而探活本来
+    就在每轮里对每台纳管主机连一次 WinRM(5985)/SSH(22)——"这个口通不通"正是
+    "平台还管不管得着它"，原先写在线状态的采集走的也是这两个口。
+
+    只有 up / down 两种结论会回写：unknown 不动旧值。"不知道"既不能把一台在线的
+    机器涂成离线，也不能把离线的洗成在线——与看板上"未知不显示成绿"是同一条纪律。
+    回写失败只告警，不影响本轮探活结果落库。
+    """
+    verdict = {}
+    for r in rows:
+        if r.category == 'host' and r.state in ('up', 'down'):
+            verdict[r.ip] = r.state == 'up'
+    if not verdict:
+        return 0
+    try:
+        from firewall.models import FirewallHost
+        now = timezone.now()
+        done = 0
+        for online in (True, False):
+            ips = [ip for ip, up in verdict.items() if up == online]
+            if ips:
+                done += FirewallHost.objects.filter(ip__in=ips, enabled=True).update(
+                    is_online=online, updated_at=now)
+        return done
+    except Exception:
+        logger.warning('探活结论回写主机在线状态失败（忽略）', exc_info=True)
+        return 0
