@@ -1,6 +1,9 @@
 """平台级回归测试：全部不连库、不连网络，任何环境都能跑。
 
     python manage.py test h8667_vmplatform
+
+没有内网包 hpjx 的开发机改用离线验证启动器（做法见 MANUAL.md「离线验证」一节）：
+    python tools/offline_verify/vrun.py test h8667_vmplatform api
 """
 from django.conf import settings
 from django.test import SimpleTestCase

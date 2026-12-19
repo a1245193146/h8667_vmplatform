@@ -324,7 +324,7 @@ h8667_vmplatform/
 ```
 此外还有 `firewall/`（主机资产与 Ansible 执行层；包名沿用，防火墙策略功能已于 2026-12 下线，见 §10）、
 `serverops/`（可写的服务器运维通道）、`opsanalysis/`（**只读**分析，禁止 reload/构建/启停 supervisor）、
-`antivirus/`、`domain/`。
+`antivirus/`、`domain/`。仓库根下的 `tools/offline_verify/` 是开发机的离线验证工具，不参与部署（见 §11）。
 
 ## 8. 常见问题 (FAQ)
 - Q: Celery Worker 启动后任务不执行？
@@ -466,3 +466,27 @@ mysqldump -u <用户> -p <库名> \
 整个 `firewall` 应用（连同主机资产表）目前**不能删**：`antivirus`、`opsanalysis` 的迁移依赖 `firewall.0001`，
 外键指向 `firewall.firewallhost`。要删它，得先把主机资产表迁到别的应用并改写这两个应用的依赖，
 是另一项独立的工作。
+
+## 11. 离线验证（没有内网包的开发机）
+
+平台级回归测试 `h8667_vmplatform/tests.py` 不连库、不连网络，但导入 settings 时会经过两个内网私有依赖
+（数据库引擎 `hpjx.django.db.engine.mysql`、SSO 包 `hpjx.hpjx_sso`），没装它们的机器上 `manage.py` 一启动就报错。
+仓库里的 `tools/offline_verify/` 是给这种情况用的启动器：用生产 settings，但数据库换成 SQLite、
+Celery 换成进程内 broker，`hpjx` 用一个直接放行的替身包顶上，pyVmomi / pypsrp 等只在导入期给空壳。
+
+在仓库根目录运行：
+
+```bash
+export PYTHONIOENCODING=utf-8            # Windows 上避免中文日志报 UnicodeEncodeError
+python tools/offline_verify/vrun.py migrate --noinput                    # 先建好验证库
+python tools/offline_verify/vrun.py check
+python tools/offline_verify/vrun.py makemigrations --check --dry-run --noinput
+python tools/offline_verify/vrun.py test h8667_vmplatform api
+```
+
+- 验证库默认在系统临时目录，不往仓库里写文件；要换位置设环境变量 `VMP_VERIFY_DB`。
+- 库还没迁移时，系统管理读配置覆盖会失败并打印一段 `no such table: sysmanage_sysconfig` 的告警，
+  属正常现象（命令本身仍然成功），先跑一次 `migrate` 即可。
+- `makemigrations --check` 是"删功能时有没有顺手删出删表迁移"的守门员：输出必须是 `No changes detected`。
+- 红线：这个目录只给开发机自测，**不连任何内网主机**，结果只能证明"能导入、能迁移、逻辑自洽"，
+  证明不了采集与下发真的能跑通。部署绝不使用它，`DJANGO_SETTINGS_MODULE` 在生产环境不能指向 `vsettings`。
