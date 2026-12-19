@@ -96,10 +96,13 @@ def collect_host_status(host_id) -> bool:
     else:
         fw_status = 'partial'
 
-    # profiles_detail 保留 log_offset 等采集游标
+    # profiles_detail 保留 log_offset 等采集游标；logging_enabled* 是"已开启日志/审计"
+    # 的一次性标记，漏掉会被这里重建 dict 的动作抹掉，导致每台主机每轮都重发一次
+    # enable_logging.yml。
     detail = dict(profiles)
     old_detail = host.profiles_detail or {}
-    for key in ('log_offset', 'consecutive_failures'):
+    for key in ('log_offset', 'consecutive_failures',
+                'logging_enabled', 'logging_enabled_at'):
         if key in old_detail:
             detail[key] = old_detail[key]
     detail['service_running'] = bool(data.get('service_running'))
@@ -118,6 +121,36 @@ def collect_host_status(host_id) -> bool:
                              'last_collection_time', 'last_ansible_status',
                              'os_version', 'hostname', 'updated_at'])
     logger.info('主机 %s 状态采集成功: %s', host.ip, fw_status)
+    return True
+
+
+def ensure_logging_enabled(host_id) -> bool:
+    """每台纳管主机一次性开启防火墙日志 + 连接/丢包审计（enable_logging.yml）。
+
+    不做这件事，pfirewall.log 不写、安全日志里也没有 5152/5156/5157，
+    风险引擎就只剩连接快照可看。失败时不落标记，下一轮采集自动重试。
+    """
+    host = _get_host(host_id)
+    if (host.profiles_detail or {}).get('logging_enabled'):
+        return True
+
+    res = run_playbook('enable_logging.yml', {'target_host': host.ip},
+                       name='enable_logging')
+    data = parse_host_json(res.get('stdout', ''), host.ip) if res.get('ok') else None
+    # dropped=日志文件写不写、audit=5152/5156/5157 有没有，两者缺一采集都是瞎的；
+    # allowed 只是看板加分项，不作为标记条件。
+    if not data or not (data.get('dropped') and data.get('audit')):
+        logger.warning('主机 %s 防火墙日志/审计开启未生效: %s',
+                       host.ip, res.get('error') or data)
+        return False
+
+    host.refresh_from_db()
+    detail = dict(host.profiles_detail or {})
+    detail['logging_enabled'] = True
+    detail['logging_enabled_at'] = timezone.localtime().isoformat(timespec='seconds')
+    host.profiles_detail = detail
+    host.save(update_fields=['profiles_detail', 'updated_at'])
+    logger.info('主机 %s 已开启防火墙日志与连接审计', host.ip)
     return True
 
 
@@ -334,6 +367,7 @@ def collect_host_events(host_id) -> int:
 def collect_host_all(host_id) -> dict:
     """顺序执行状态/规则/连接/事件四项采集，容错单步失败不影响其他。
 
+    状态成功后先补一次日志/审计开关（ensure_logging_enabled，每台主机仅一次）。
     离线主机（is_online=False 且最近3次采集失败）跳过非状态采集。
     """
     host = _get_host(host_id)
@@ -370,6 +404,14 @@ def collect_host_all(host_id) -> dict:
         logger.info('主机 %s 离线且连续失败 %d 次，跳过非状态采集',
                     host.ip, failures)
         return result
+
+    # 状态采集成功说明主机可达，先把日志/审计开关落下去（每台一次），
+    # 否则后面两步都是空数据
+    if result['status']:
+        try:
+            ensure_logging_enabled(host_id)
+        except Exception:
+            logger.exception('主机 %s 日志/审计开启异常', host.ip)
 
     for key, func in (('rules', collect_host_rules),
                       ('connections', collect_host_connections),

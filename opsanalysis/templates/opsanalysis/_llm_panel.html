@@ -7,8 +7,9 @@
 - 证据被截断/省略的段落如实列出，避免把"没给模型看"误当成"没有异常"。
 
 需要的上下文：task、llm（analysis.llm 字典）、llm_records（历史留痕）、llm_enabled、llm_reason、llm_model
+可选：llm_inline=1 —— 排查页把它放进右栏顶部，此时不再自带 mt-3 上边距
 {% endcomment %}
-<div class="card mt-3" id="llm-card">
+<div class="card{% if not llm_inline %} mt-3{% endif %}" id="llm-card">
     <div class="vmp-card-head">
         <h2>大模型辅助分析 <span class="vmp-tag vmp-tag-warn">非结论，需人工核实</span></h2>
         <span class="vmp-hint">{{ llm_model|default:"未配置模型" }}</span>

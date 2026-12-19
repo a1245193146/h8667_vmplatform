@@ -59,9 +59,11 @@ def build_display_name(rule: FirewallRule) -> str:
 
 
 def rule_to_json(rule: FirewallRule) -> dict:
-    """FirewallRule → New-FwRule.ps1 的 RuleJson。"""
+    """FirewallRule → New-FwRule.ps1 的 -ParamsFile 文件内容。"""
     return {
-        'name': rule.rule_name,
+        # 键名必须与 New-FwRule.ps1 的 Get-PropValue $spec 'rule_name' 逐字一致：
+        # 那边没有回退分支，写成 'name' 会取到空串并恒返回 "rule_name is required"。
+        'rule_name': rule.rule_name,
         'display_name': rule.display_name or build_display_name(rule),
         'direction': rule.direction or 'Outbound',
         'action': rule.action or 'Allow',

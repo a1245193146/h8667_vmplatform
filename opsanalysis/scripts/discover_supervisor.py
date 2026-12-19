@@ -117,6 +117,74 @@ def parse_ini(path, fname, progs):
         progs.append(cur)
 
 
+def parse_groups(path, groups):
+    """读取 [group:名称] programs=...，只记录配置里真实声明的成员。
+
+    组成员既可能写在同一行，也可能用缩进续行。programs 只按逗号/空白切分，
+    不做名字猜测。缺少某个 program 段时仍保留声明，由主函数按实际采集到的
+    程序过滤，避免把没安装的成员伪造成程序。
+    """
+    group = ''
+    in_programs = False
+    try:
+        with open(path) as f:
+            for raw in f:
+                stripped = raw.strip()
+                if not stripped or stripped.startswith(';') or stripped.startswith('#'):
+                    continue
+                m = re.match(r'^\[group:(.+)\]$', stripped)
+                if m:
+                    group = m.group(1).strip()
+                    groups.setdefault(group, [])
+                    in_programs = False
+                    continue
+                if stripped.startswith('['):
+                    group = ''
+                    in_programs = False
+                    continue
+                if not group:
+                    continue
+                if '=' in raw:
+                    key, val = raw.split('=', 1)
+                    in_programs = (key.strip() == 'programs')
+                elif not in_programs:
+                    continue
+                else:
+                    # 缩进的续行
+                    val = stripped
+                if not in_programs:
+                    continue
+                for name in re.split(r'[\s,]+', val.strip()):
+                    name = name.strip()
+                    if name and name not in groups[group]:
+                        groups[group].append(name)
+    except Exception:
+        return
+
+
+def attach_groups(progs, group_defs):
+    """给实际采集到的程序附加分组上下文，供跨系统关联使用。"""
+    by_name = {}
+    for p in progs:
+        by_name.setdefault(p.get('name'), []).append(p)
+    for group, declared in group_defs.items():
+        members = [name for name in declared if name in by_name]
+        for name in members:
+            for p in by_name[name]:
+                p.setdefault('groups', [])
+                if group not in p['groups']:
+                    p['groups'].append(group)
+                p.setdefault('group_members', [])
+                for member in members:
+                    if member not in p['group_members']:
+                        p['group_members'].append(member)
+    for p in progs:
+        p.setdefault('groups', [])
+        p.setdefault('group_members', [])
+    return [{'name': group, 'programs': [name for name in names if name in by_name]}
+            for group, names in group_defs.items()]
+
+
 def include_globs(path):
     """读取主配置里的 [include] files= 值，展开成实际文件路径列表。
     supervisor 的 files= 支持空格分隔的多个 glob（相对路径按主配置所在目录解析）。"""
@@ -167,11 +235,52 @@ def ctl_status_map():
     return m
 
 
+def apply_ctl_status(progs, st):
+    """把 supervisorctl 状态对回配置程序，并过滤带组前缀的重复状态项。
+
+    supervisorctl 会输出 ``ntx:ntx_project RUNNING``；程序实际名仍是
+    ntx_project。这不是第二个程序。只有没有对应配置程序的状态项才可以
+    作为兜底程序保留。
+    """
+    used_status = set()
+    for p in progs:
+        status_keys = ['%s:%s' % (group, p['name']) for group in p.get('groups', [])]
+        status_keys.append(p['name'])
+        for key in status_keys:
+            if key in st:
+                p['status'] = st[key]
+                used_status.add(key)
+                break
+        # 组没解析出来时，仍认 supervisorctl 的 "组:程序"（程序名唯一时）。
+        if not p.get('status'):
+            suffix = ':' + p['name']
+            for key in sorted(st):
+                if key.endswith(suffix) and key not in used_status:
+                    p['status'] = st[key]
+                    used_status.add(key)
+                    break
+
+    known = set(p['name'] for p in progs)
+    extras = []
+    for name, state in st.items():
+        if name in used_status or name in known:
+            continue
+        # "组:程序" 的裸程序名已经由配置采集到：这是同一程序的状态别名，
+        # 不是新程序，也不能用它再生成一条缺端口、缺分组的候选。
+        if ':' in name and name.rsplit(':', 1)[-1] in known:
+            continue
+        extras.append({'name': name, 'port': None, 'command': '',
+                       'stdout_logfile': '', 'ini_file': '', 'status': state})
+    progs.extend(extras)
+    return bool(extras)
+
+
 def main():
     data = {'ip': host_ip(), 'programs': [], 'etc_dir': '', 'detected': False, 'error': ''}
     try:
         progs = []
         seen = set()
+        group_defs = {}
 
         def do_parse(fp):
             fp = os.path.abspath(fp)
@@ -180,6 +289,7 @@ def main():
             seen.add(fp)
             data['detected'] = True
             parse_ini(fp, os.path.basename(fp), progs)
+            parse_groups(fp, group_defs)
 
         # 1) 主配置 + 其 [include] files= 展开（最权威，能定位真实 program 目录）
         for conf in SUP_MAIN_CONFS:
@@ -219,18 +329,12 @@ def main():
             rc, out = run(['pgrep', '-f', 'supervisord'])
             if rc == 0 and out.strip():
                 data['detected'] = True
-        # 合并 supervisorctl 运行状态
+        # 先挂上组上下文，supervisorctl 在分组下报的是 "组:程序"，
+        # 不能把它当成另一套程序，再被兜底逻辑重复收进来。
+        data['groups'] = attach_groups(progs, group_defs)
         st = ctl_status_map()
-        for p in progs:
-            if p['name'] in st:
-                p['status'] = st[p['name']]
-        # 即便没解析到 ini，也把 supervisorctl 里的 program 收进来
-        known = set(p['name'] for p in progs)
-        for name, state in st.items():
-            if name not in known:
-                progs.append({'name': name, 'port': None, 'command': '',
-                              'stdout_logfile': '', 'ini_file': '', 'status': state})
-                data['detected'] = True
+        if apply_ctl_status(progs, st):
+            data['detected'] = True
         data['programs'] = progs
     except Exception as e:
         data['error'] = 'supervisor_error: %s' % e

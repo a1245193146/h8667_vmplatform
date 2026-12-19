@@ -715,7 +715,48 @@ def build_timeline(g):
                           {'job': jk.get('job'), 'build': ls}, 'fact'))
 
     events.sort(key=lambda x: (x['ts'] is None, x['ts'] or timezone.now()))
-    return events, sig
+    return _collapse_repeats(events), sig
+
+
+def _fmt_stamp(dt):
+    try:
+        return dt.strftime('%m-%d %H:%M:%S')
+    except (AttributeError, ValueError):
+        return str(dt or '')
+
+
+def _collapse_repeats(events):
+    """把完全相同的观测（同来源、同摘要）并成一条，并如实标注重复次数与首末时刻。
+
+    为什么必须合：一条 `Could not set SO_TIMESTAMPING` 在近一天的窗口里能重复十几条，
+    把"已确认事实"和统一时间线铺满，真正有用的信号反而被淹；同一批重复还占掉送给
+    大模型的证据行数上限（facts 段 cap=40），把别的证据挤出去。
+    合并的只是展示条目，不是数据：次数与首末时刻写进 evidence，页面和模型证据里都
+    照样说出来；采集明细与"按错误类型聚合"两张表一条没少。
+    前提：events 已按 ts 升序（上面刚排过），所以每组留下的那条就是首次出现的时刻。
+    """
+    groups = {}
+    order = []
+    for e in events:
+        key = (e.get('source') or '', e.get('summary') or '')
+        if key in groups:
+            groups[key].append(e)
+        else:
+            groups[key] = [e]
+            order.append(key)
+    out = []
+    for key in order:
+        g = groups[key]
+        base = g[0]
+        if len(g) > 1:
+            stamps = [x['ts'] for x in g if x.get('ts')]
+            ev = dict(base.get('evidence') or {})
+            ev.update({'repeat': len(g),
+                       'first_text': _fmt_stamp(min(stamps)) if stamps else '',
+                       'last_text': _fmt_stamp(max(stamps)) if stamps else ''})
+            base['evidence'] = ev
+        out.append(base)
+    return out
 
 
 def build_correlations_and_inferences(g, sig):

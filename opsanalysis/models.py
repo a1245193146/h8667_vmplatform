@@ -35,21 +35,29 @@ class ServiceRegistry(models.Model):
         verbose_name='操作系统类型')
     port = models.IntegerField(null=True, blank=True, verbose_name='服务端口')
     supervisor_program = models.CharField(max_length=255, blank=True, default='', verbose_name='Supervisor程序名')
+    supervisor_group = models.CharField(max_length=255, blank=True, default='', verbose_name='Supervisor分组')
     jenkins_job = models.CharField(max_length=255, blank=True, default='', verbose_name='Jenkins Job')
+    # 前后端分离项目常有多个 job（后端 ntx 部署到应用机、前端 ntx_frontend 部署到
+    # nginx 机）。jenkins_job 保留"第一个"作主 job 向后兼容；完整清单读 all_jenkins_jobs。
+    jenkins_jobs = models.JSONField(default=list, blank=True, verbose_name='Jenkins Job清单')
     git_project = models.CharField(max_length=255, blank=True, default='', verbose_name='Git项目')
     app_log_path = models.CharField(max_length=500, blank=True, default='', verbose_name='应用日志路径')
     nginx_access_log = models.CharField(max_length=500, blank=True, default='', verbose_name='Nginx访问日志')
     nginx_error_log = models.CharField(max_length=500, blank=True, default='', verbose_name='Nginx错误日志')
+    nginx_roots = models.JSONField(default=list, blank=True, verbose_name='Nginx站点目录')
 
     status = models.CharField(
         max_length=16, default='candidate',
-        choices=(('candidate', '待确认'), ('confirmed', '已确认')),
+        choices=(('candidate', '待确认'), ('confirmed', '已确认'),
+                 ('excluded', '已排除')),
         verbose_name='关联状态')
     source = models.CharField(
         max_length=16, default='manual',
         choices=(('auto', '自动发现'), ('manual', '人工登记')),
         verbose_name='来源')
     confidence = models.TextField(blank=True, default='', verbose_name='匹配依据')
+    association_evidence = models.JSONField(
+        default=list, blank=True, verbose_name='结构化关联依据')
     remark = models.TextField(blank=True, default='', verbose_name='备注')
 
     # 最近一次"自动发现"确认其部署服务器在线的时间（仅按主机可达性判定，见
@@ -69,6 +77,16 @@ class ServiceRegistry(models.Model):
 
     def __str__(self):
         return self.canonical_name
+
+    @property
+    def all_jenkins_jobs(self):
+        """Jenkins job 完整清单（保序去重）。新数据走 jenkins_jobs 列表；历史
+        记录只有单值 jenkins_job 时回退成单元素列表——读方一律用本属性，
+        不必关心记录是哪个年代写入的。"""
+        jobs = [str(x).strip() for x in (self.jenkins_jobs or []) if str(x).strip()]
+        if self.jenkins_job and self.jenkins_job not in jobs:
+            jobs.insert(0, self.jenkins_job)
+        return jobs
 
     @property
     def supervisor_web_urls(self):

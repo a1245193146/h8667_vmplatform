@@ -2,6 +2,7 @@
 # deploy_rule.yml — 在目标主机创建/幂等更新 AUTO-ITOPS- 前缀防火墙规则
 # 对应脚本: firewall/powershell/New-FwRule.ps1
 # 用法: ansible-playbook firewall/ansible/deploy_rule.yml -e target_host=x.x.x.x -e rule_json='{"rule_name":"AUTO-ITOPS-...",...}'
+# 安全: rule_json 通过 win_copy 写入 ParamsFile，不经命令行拼接，杜绝路径中引号逃逸
 # 输出: ps1 的单行 JSON 原样打印到 stdout
 # 作者: AUTO-GENERATED (Agent B - firewall automation module)
 
@@ -12,6 +13,7 @@
     # PowerShell 脚本目录：默认 <playbook目录>/../powershell，可用 -e ps_dir= 覆盖。
     # 注意不能命名为 ps_dir 再引用自身（Ansible 惰性模板会递归），故用 ps_dir_resolved。
     ps_dir_resolved: "{{ ps_dir | default(playbook_dir ~ '/../powershell', true) }}"
+    params_file: C:\Windows\Temp\AUTO-ITOPS\deploy_rule_params.json
   tasks:
     - name: Check New-FwRule.ps1 exists on Ansible controller
       stat:
@@ -35,12 +37,22 @@
         src: "{{ ps_dir_resolved }}/New-FwRule.ps1"
         dest: C:\Windows\Temp\AUTO-ITOPS\New-FwRule.ps1
 
+    - name: Write rule JSON to target (no shell interpolation)
+      win_copy:
+        content: "{{ rule_json }}"
+        dest: "{{ params_file }}"
+
     - name: Run New-FwRule.ps1
       win_shell: >-
         powershell -NoProfile -ExecutionPolicy Bypass
         -File C:\Windows\Temp\AUTO-ITOPS\New-FwRule.ps1
-        -RuleJson '{{ rule_json }}'
+        -ParamsFile {{ params_file }}
       register: result
+
+    - name: Remove rule JSON
+      win_file:
+        path: "{{ params_file }}"
+        state: absent
 
     - name: Print JSON result
       debug:

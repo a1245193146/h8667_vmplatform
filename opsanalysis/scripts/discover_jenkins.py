@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+from xml.etree import ElementTree
 
 DEFAULT_JOBS_DIR = '/var/lib/jenkins/jobs'
 MAX_JOBS = 2000
@@ -30,7 +31,11 @@ CMD_BLOCK_RE = re.compile(r'<(?:command|execCommand)>(.*?)</(?:command|execComma
                           re.IGNORECASE | re.DOTALL)
 SUP_PROG_RE = re.compile(r'supervisorctl\s+(?:restart|start|stop|reload)\s+([A-Za-z0-9_.\-]+)')
 PROG_SEC_RE = re.compile(r'\[program:([A-Za-z0-9_.\-]+)\]')
-PORT_RE = re.compile(r'(?:--http\s*:?|0\.0\.0\.0:|127\.0\.0\.1:|:)(\d{2,5})\b')
+# 端口只认明确写法的形态：--http=8000 / 0.0.0.0:8000 / 127.0.0.1:8000 / localhost:8000。
+# 曾经有裸 `:` 分支——config.xml 里的 scp/ssh 路径（t@h:/x/123）会把 123 当端口，
+# 生成错误的 ipport 强键导致跨应用误合并，宁缺勿错。
+PORT_RE = re.compile(
+    r'(?:--http\s*=?|0\.0\.0\.0:|127\.0\.0\.1:|localhost:)(\d{2,5})\b', re.IGNORECASE)
 
 # <assignedNode> 是 Jenkins 构建节点标签（可能是节点名或调度用的 IP），
 # 不是"部署目标"，必须整块剔除后再抓 IP，避免把 192.168.2.188 这类误收。
@@ -93,6 +98,39 @@ def _valid_ip(ip):
     return True
 
 
+def _local_name(tag):
+    """去掉 XML 命名空间，兼容不同版本的 Jenkins Git 插件。"""
+    tag = tag or ''
+    return tag.rsplit('}', 1)[-1].rsplit(':', 1)[-1]
+
+
+def _checkout_dirs(text):
+    """读取 Git SCM 的 RelativeTargetDirectory（Check out to a sub-directory）。
+
+    只在这一类扩展节点内取值，不把其它插件碰巧叫 relativeTargetDir 的配置
+    当检出目录。XML 不合法时宁可不取，也不从任意字符串猜路径。
+    """
+    out = []
+    try:
+        root = ElementTree.fromstring(text)
+    except Exception:
+        return out
+    try:
+        for elem in root.iter():
+            tag = _local_name(elem.tag).lower()
+            if tag != 'relativetargetdirectory' and not tag.endswith('.relativetargetdirectory'):
+                continue
+            for child in elem.iter():
+                if _local_name(child.tag).lower() != 'relativetargetdir':
+                    continue
+                value = (child.text or '').strip()
+                if value and value not in out:
+                    out.append(value)
+    except Exception:
+        return []
+    return out
+
+
 def _extract(text):
     # 先剔除 <assignedNode> 块（构建节点标签，非部署目标），避免误收其 IP
     masked = ASSIGNED_NODE_RE.sub(' ', text)
@@ -148,6 +186,7 @@ def _extract(text):
         'supervisor_programs': sup_progs[:20],
         'ports': ports[:20],
         'commands': commands[:10],
+        'checkout_dirs': _checkout_dirs(text),
     }
 
 

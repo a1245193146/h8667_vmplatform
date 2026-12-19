@@ -1,0 +1,733 @@
+{% load static %}
+{# 链路看板本体。首页与 /linkboard/ 大屏页共用这一份实现——#}
+{# 两处各写一套 JS 的话，早晚会有一边的颜色口径和另一边不一样。#}
+{# 数据一律由前端 fetch lb_api_board 取回：#}
+{#   · 首页是最常被刷新的页面，把 build_board() 的那几条聚合查询塞进首页 HTML，#}
+{#     等于让每一次打开首页都扫一遍通信关系表；#}
+{#   · 走 JSON 就不存在"把服务端字符串拼进 HTML"这件事，XSS 面只剩 textContent 一条规则。#}
+{# mode='home' 时右上角只给一个进大屏的入口——首页不摆"立即探活"按钮，#}
+{# 避免有人在等页面加载的顺手一点，就触发一次占用单进程 worker 的远程执行。#}
+{# "放大到整屏"同理只在大屏页给：它会把趋势与口径说明收掉，首页不该有这种开关。#}
+
+<div class="lb-board {% if mode == 'home' %}lb-board-home{% endif %}">
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+        <div>
+            <h2 class="h5 mb-1">链路看板</h2>
+            {% if mode != 'home' %}
+            <p class="small text-muted mb-0">只读页，不下发任何变更。</p>
+            {% endif %}
+        </div>
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+            <small class="text-muted" id="lb-updated">正在读取探测结果…</small>
+            {% if mode == 'home' %}
+            <a href="{% url 'lb_board' %}" class="btn btn-sm btn-outline-primary">进入大屏</a>
+            {% else %}
+            <form method="post" action="{% url 'lb_probe_now' %}" class="d-inline">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-sm btn-primary"
+                        title="探测由 Ansible 控制机执行：平台与业务机的网络位置不同，从控制机得到的结论才对排障有意义">立即探活一轮</button>
+            </form>
+            <button type="button" class="btn btn-sm btn-outline-dark" id="lb-focus"
+                    aria-pressed="false">放大到整屏</button>
+            <a href="{% url 'sys_execlogs' %}" class="btn btn-sm btn-outline-secondary">执行留痕</a>
+            {% endif %}
+        </div>
+    </div>
+
+    <div id="lb-stale" class="alert alert-danger d-none">
+        <strong>探测已停摆：</strong>下面显示的是最近一轮的结果，<em>不代表当前状态</em>。
+        请先确认 Celery worker/beat 在运行、且平台到控制机的 SSH 通畅。
+    </div>
+    <div id="lb-loaderr" class="alert alert-warning d-none">
+        看板数据读取失败，下面的图与告警都是空的。
+    </div>
+
+    <div class="row g-3 mb-3" id="lb-kpis"></div>
+
+    <div class="row g-3">
+        <div class="col-12 col-xl-8 lb-graph-col">
+            <div class="card h-100">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
+                        <h3 class="h6 mb-0">调用链路</h3>
+                        <div class="lb-legend">
+                            <span title="TCP 连接建立成功"><span class="dot" style="background:#5c7a4e"></span>在线</span>
+                            <span title="连接被拒或超时"><span class="dot" style="background:#c0504d"></span>离线</span>
+                            <span title="没探到不等于没事：探测失败、输出被截断、超出每轮上限都算这一类，且不计入可用率分母">
+                                <span class="dot" style="background:#9aa0a6;opacity:.55"></span>无法判定</span>
+                            <span class="ms-2" title="线只表示这条关系的来源；粗细一律相同，不编码流量大小">
+                                <span class="line"></span>配置声明</span>
+                            <label class="mb-0" title="观测通信证明的是主机之间的流量，不是平台的依赖，所以默认不画">
+                                <span class="line dashed"></span>
+                                <input type="checkbox" id="lb-observed"> 观测通信</label>
+                            <span title="应用部署在哪台主机，只画已确认的"><span class="line dotted"></span>业务归属</span>
+                        </div>
+                    </div>
+                    <div id="lb-graph" class="lb-graph"></div>
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <small class="text-muted" id="lb-graph-note"></small>
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 d-none"
+                                id="lb-collapse">收起全部网段</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-xl-4 lb-side-col">
+            <div class="card mb-3">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <h3 class="h6 mb-0">告警与播报</h3>
+                        <small class="text-muted" id="lb-ticker-count"></small>
+                    </div>
+                    <div class="lb-ticker" id="lb-ticker"></div>
+                    <div class="mt-2 d-flex gap-2 align-items-center">
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0" id="lb-ticker-prev" aria-label="上一条">‹</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0" id="lb-ticker-next" aria-label="下一条">›</button>
+                        <label class="small text-muted mb-0 ms-2">
+                            <input type="checkbox" id="lb-ticker-auto" checked> 自动轮播
+                        </label>
+                    </div>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <h3 class="h6 mb-0">节点明细</h3>
+                        <small class="text-muted" id="lb-nodes-page"></small>
+                    </div>
+                    <div class="lb-node-list" id="lb-nodes"></div>
+                    <div class="mt-2 d-flex gap-2 align-items-center">
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0" id="lb-nodes-prev" aria-label="上一页">‹</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0" id="lb-nodes-next" aria-label="下一页">›</button>
+                        <label class="small text-muted mb-0 ms-2">
+                            <input type="checkbox" id="lb-nodes-auto" checked> 每页 10 条自动翻页
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-3 mt-1 lb-bottom">
+        <div class="col-12 col-lg-7">
+            <div class="card h-100">
+                <div class="card-body">
+                    <h3 class="h6 mb-2">最近轮次存活数</h3>
+                    <div id="lb-trend" class="lb-trend"></div>
+                </div>
+            </div>
+        </div>
+        <div class="col-12 col-lg-5">
+            <div class="card h-100">
+                <div class="card-body">
+                    <details class="lb-gaps">
+                        <summary class="h6 mb-0">口径与缺口 <span class="text-muted fw-normal" id="lb-gaps-n"></span></summary>
+                        <ul class="small text-muted mb-0 ps-3 mt-2" id="lb-gaps"></ul>
+                    </details>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<style>
+    /* 灰=无法判定必须在页面上说破：看的人一旦把"没探到"当成"没事"，
+       这块看板就起了反作用。 */
+    .lb-legend { display: flex; flex-wrap: wrap; gap: .75rem; font-size: .8rem; color: var(--vmp-muted, #6b6b6b); }
+    .lb-legend .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+    .lb-legend .line { display: inline-block; width: 26px; height: 0; margin-right: 4px; vertical-align: 3px; border-top: 2px solid #8a8a8a; }
+    .lb-legend .line.dashed { border-top-style: dashed; }
+    .lb-legend .line.dotted { border-top-style: dotted; }
+    .lb-graph { width: 100%; height: 520px; }
+    .lb-board-home .lb-graph { height: 420px; }
+    .lb-trend { width: 100%; height: 220px; }
+    .lb-ticker { min-height: 92px; }
+    .lb-ticker .item { display: none; }
+    .lb-ticker .item.active { display: block; }
+    .lb-ticker .lv-bad { border-left: 4px solid #c0504d; }
+    .lb-ticker .lv-warn { border-left: 4px solid #d8a13c; }
+    .lb-ticker .lv-info { border-left: 4px solid #7f8fa6; }
+    /* 定高（不是 min-height）：JS 要靠它算每列放几行，
+       高度写死还能让 3 个节点的一页和 10 个节点的一页一样高，翻页时页面不跳。 */
+    .lb-node-list { height: 380px; overflow: hidden; }
+    .lb-node-list .row-x { display: flex; justify-content: space-between; gap: .5rem; padding: .3rem 0; border-bottom: 1px dashed var(--vmp-border, #e5ddd0); }
+    .lb-node-list .mono { font-family: Consolas, monospace; font-size: .78rem; color: #555; }
+    .lb-avail-na { color: #8a8a8a; }
+
+    /* 放大模式：把图推到整屏，右侧告警与明细留在原位（值班时告警不能离开视线），
+       只收掉下面的趋势与口径说明——那两块不影响"现在有没有事"。
+       宽度规则限定在 xl 断点以上，窄屏本来就是一列一列往下排，强行 74% 会把明细压碎。 */
+    @media (min-width: 1200px) {
+        .lb-board.lb-focus .lb-graph-col { flex: 0 0 74%; max-width: 74%; }
+        .lb-board.lb-focus .lb-side-col { flex: 0 0 26%; max-width: 26%; }
+    }
+    .lb-board.lb-focus .lb-bottom { display: none; }
+    .lb-board.lb-focus .lb-graph-col .card-body { padding: .75rem; }
+</style>
+
+<script src="{% static 'firewall/js/echarts.min.js' %}"></script>
+<script>
+(function () {
+    // 服务端字符串一律走 textContent/createTextNode：节点名里含人工登记的
+    // ServiceRegistry.canonical_name，那是自由文本，不能当 HTML 用。
+    var API = '{% url "lb_api_board" %}';
+    var COLOR = { up: '#5c7a4e', down: '#c0504d', unknown: '#9aa0a6', na: '#bcae98' };
+    var KINDLINE = { declared: 'solid', observed: 'dashed', business: 'dotted' };
+    var graph = null, trend = null, tickerIdx = 0;
+    // 每页 10 条：一屏能扫完，又不至于两下就翻过去。
+    var NODE_PAGE = 10, nodeRows = [], nodePage = 0, nodeHover = false;
+    // 生产环境纳管主机上百台，全部平铺进图必然糊成一团：默认按 /24 网段折叠成一个桶，
+    // 点桶才平铺。EXPAND_CAP 是平铺上限——桶里机器再多也不该一次画一百个点，
+    // 但"没画多少"必须写在图下面，否则看的人以为那个网段只有这么多台。
+    var EXPAND_CAP = 60, expanded = {}, showObserved = false;
+    // 放大/退出放大、窗口变化都要按新的容器尺寸重算列宽，但要复用最后一次载荷，
+    // 不能为了重画再打一次聚合查询。
+    var LAST = null;
+    var boardEl = document.querySelector('.lb-board');
+    var isHome = boardEl.classList.contains('lb-board-home');
+
+    function el(tag, cls, text) {
+        var n = document.createElement(tag);
+        if (cls) n.className = cls;
+        if (text !== undefined && text !== null) n.textContent = text;
+        return n;
+    }
+
+    // echarts 是本地静态文件（内网无 CDN）。它没加载上时整块板子仍然要有数字和告警，
+    // 所以只在文件存在时初始化图表，图位上留一句实话，不留空白。
+    if (typeof echarts !== 'undefined') {
+        graph = echarts.init(document.getElementById('lb-graph'));
+        trend = echarts.init(document.getElementById('lb-trend'));
+        // 只在这里挂一次：renderGraph 每 60 秒跑一遍，事件若在渲染里注册会一轮压一轮，
+        // 点一下网段就展开十几次。
+        graph.on('click', function (p) {
+            var n = p && p.data ? p.data.lb : null;
+            if (!n || !n.isBucket) return;
+            if (expanded[n.bucket]) delete expanded[n.bucket]; else expanded[n.bucket] = true;
+            if (LAST) renderGraph(LAST);
+        });
+        var rzTimer = null;
+        // 布局是按容器宽度算列距的，所以 resize 要重画而不是只 resize()；
+        // 拖窗口会连发几十个事件，合并成一个。
+        window.addEventListener('resize', function () {
+            clearTimeout(rzTimer);
+            rzTimer = setTimeout(function () {
+                if (graph && LAST) { renderGraph(LAST); } else if (graph) { graph.resize(); }
+                if (trend) { trend.resize(); }
+            }, 200);
+        });
+    }
+
+    function noChart(id, what) {
+        var box = document.getElementById(id);
+        box.innerHTML = '';
+        box.appendChild(el('p', 'text-muted small mb-0',
+            '此处原为' + what + '：图表组件 static/firewall/js/echarts.min.js 未加载。'
+            + '上面的数字、下面的告警与明细仍是实时数据。'));
+    }
+
+    function renderKpis(d) {
+        var box = document.getElementById('lb-kpis');
+        box.innerHTML = '';
+        var s = d.summary;
+    // 卡下面一律不留成段说明：口径挪到 title，页面上只留必须看见的那两处
+    // （"不计入可用率"和窗口时长）——看的人一旦把"没探到"读成"没事"，这块板子就起了反作用。
+    var cards = [
+        { label: '本轮目标', num: s.total, tip: '图上节点 ' + s.nodes + ' 个（含平台自身与业务应用）' },
+        { label: '在线', num: s.up, cls: 'text-success', tip: 'TCP 连接建立成功' },
+        { label: '离线', num: s.down, cls: 'text-danger', tip: '连接被拒或超时' },
+        { label: '无法判定', num: s.unknown, sub: '不计入可用率',
+          tip: '探测失败、输出被截断、超出每轮上限都算这一类' },
+        { label: '可用率', num: s.availability === null ? '—' : s.availability + '%',
+          sub: '窗口近 ' + d.window_hours + ' 小时', tip: '分母不含无法判定' }
+    ];
+    cards.forEach(function (c) {
+        var col = el('div', 'col-6 col-lg');
+        var card = el('div', 'vmp-stat h-100');
+        if (c.tip) card.title = c.tip;
+        card.appendChild(el('div', 'vmp-stat-label', c.label));
+        card.appendChild(el('div', 'vmp-stat-num ' + (c.cls || ''), c.num));
+        if (c.sub) card.appendChild(el('div', 'small mt-1 text-muted', c.sub));
+        col.appendChild(card);
+        box.appendChild(col);
+    });
+        document.getElementById('lb-stale').classList.toggle('d-none', !d.stale);
+        var run = d.run;
+        document.getElementById('lb-updated').textContent = run
+            ? ('最近一轮 ' + run.run_at_text + ' · 周期 ' + d.interval_min
+               + ' 分钟 · 预计下轮 ' + d.next_expected)
+            : '还没有探测轮次：等 beat 的下一轮，或到大屏页手动探活';
+    }
+
+    function stateText(n) {
+        if (n.state === 'up') return '在线';
+        if (n.state === 'down') return '离线';
+        if (n.state === 'na') return '不参与探测（' + (n.reason_text || '') + '）';
+        return '无法判定 · ' + (n.reason_text || n.reason || '原因未记录');
+    }
+
+    var BAND_W = 190, ROW_H = 46, HEAD_PAD = 76;
+    var rank = { down: 0, unknown: 1, up: 2, na: 3 };
+
+    function cmpState(a, b) {
+        // 同一列里离线排最上：值班的人第一眼要看见出事的那个，
+        // 而不是在一堆绿点里找红点。
+        var r = rank[a.state] - rank[b.state];
+        if (r) return r;
+        return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+    }
+
+    function bucketId(b) { return 'bucket:' + b; }
+
+    function newBucket(b) {
+        return {id: bucketId(b), bucket: b, name: b, isBucket: true,
+                category: 'host', category_text: '', ip: '', port: null, tier: 0,
+                total: 0, up: 0, down: 0, unknown: 0, na: 0, state: 'up',
+                availability: null, samples: 0, down_streak: 0,
+                reason: '', reason_text: '', checked_at: ''};
+    }
+
+    function addMember(bk, n) {
+        bk.total += 1;
+        bk[n.state] = (bk[n.state] || 0) + 1;
+        if (!bk.category_text) bk.category_text = n.category_text;
+        if ((n.tier || 0) > bk.tier) bk.tier = n.tier;
+    }
+
+    function sealBucket(bk) {
+        // 桶色取这一片里最坏的一档：有一台离线就不能整片显示成绿。
+        bk.state = bk.down ? 'down' : (bk.unknown ? 'unknown' : 'up');
+        bk.name = bk.bucket + '（' + bk.total + ' 台）';
+    }
+
+    function foldNodes(nodes) {
+        // 桶的归属由后端算（topology._bucket_of），前端只按串分组：
+        // 前端再切一遍 IP，同一台机器就会在两套网段边界里各算一次。
+        var out = [], buckets = {}, idMap = {}, folded = 0;
+        nodes.forEach(function (n) {
+            var b = n.bucket;
+            if (!b || expanded[b]) {
+                idMap[n.id] = n.id;
+                out.push(n);
+                return;
+            }
+            var id = bucketId(b);
+            idMap[n.id] = id;
+            folded += 1;
+            if (!buckets[id]) { buckets[id] = newBucket(b); out.push(buckets[id]); }
+            addMember(buckets[id], n);
+        });
+        Object.keys(buckets).forEach(function (id) { sealBucket(buckets[id]); });
+        return {nodes: out, idMap: idMap, buckets: Object.keys(buckets).length,
+                folded: folded};
+    }
+
+    function cutExpanded(f) {
+        // 展开的桶只平铺前 EXPAND_CAP 台，其余不画——但把桶本身放回图上并标"其余 N 台"，
+        // 一是被截掉的那些仍要有边的落点（否则 echarts 凭空补出孤立节点），
+        // 二是看的人不会以为这个网段只有 60 台。
+        var members = {}, dropped = 0;
+        f.nodes = f.nodes.filter(function (n) {
+            var b = n.bucket;
+            if (!b || !expanded[b]) return true;
+            (members[b] = members[b] || []).push(n);
+            return false;
+        });
+        Object.keys(members).forEach(function (b) {
+            var list = members[b].sort(cmpState);
+            if (list.length > EXPAND_CAP) {
+                var rest = list.slice(EXPAND_CAP);
+                dropped += rest.length;
+                var bk = newBucket(b);
+                rest.forEach(function (n) { f.idMap[n.id] = bk.id; addMember(bk, n); });
+                bk.rest = true;
+                sealBucket(bk);
+                bk.name = b + '（其余 ' + bk.total + ' 台）';
+                f.nodes.push(bk);
+                list = list.slice(0, EXPAND_CAP);
+            }
+            f.nodes = f.nodes.concat(list);
+        });
+        return dropped;
+    }
+
+    function foldEdges(edges, idMap, present) {
+        // 观测通信默认整类不画：它连的是主机↔主机，不是平台的依赖
+        // （topology 文件头自己就这么说），画上去只会把图变成毛线团。
+        var out = [], seen = {}, obsSkipped = 0, obsInner = 0;
+        edges.forEach(function (e) {
+            if (e.kind === 'observed' && !showObserved) { obsSkipped += 1; return; }
+            var s = idMap[e.source] || e.source, t = idMap[e.target] || e.target;
+            if (!present[s] || !present[t]) return;
+            if (s === t) {
+                // 折叠后端点进了同一个点：这根线自己连自己，画出来没有意义，
+                // 但"段内还有几条没画"要报出来，否则看的人以为这个网段里没有互访。
+                if (e.kind === 'observed') obsInner += 1;
+                return;
+            }
+            var sig = e.kind + '|' + s + '|' + t, prev = seen[sig];
+            if (prev) {
+                // 折叠后多条边并成一条：重复的线没有信息量，但状态要取最坏的。
+                prev.merged += 1;
+                prev.hits += (e.hits || 0);
+                if (prev.state !== 'down' && e.state === 'down') prev.state = 'down';
+                return;
+            }
+            var copy = {source: s, target: t, kind: e.kind, label: e.label,
+                        last_seen: e.last_seen, hits: e.hits || 0, state: e.state,
+                        merged: 1, folded: s !== e.source || t !== e.target};
+            seen[sig] = copy;
+            out.push(copy);
+        });
+        return {edges: out, obsSkipped: obsSkipped, obsInner: obsInner,
+                observed: out.filter(function (e) { return e.kind === 'observed'; }).length};
+    }
+
+    function graphNote(f, dropped, fe) {
+        // 缺口只报数字，不讲道理：图少画了什么必须写在图下面。
+        var parts = ['图上 ' + f.nodes.length + ' 个点 / ' + fe.edges.length + ' 条线'];
+        if (f.buckets) {
+            parts.push('主机按 /24 折成 ' + f.buckets + ' 段（共 ' + f.folded
+                       + ' 台），点段展开');
+        }
+        if (dropped) {
+            parts.push('展开段超 ' + EXPAND_CAP + ' 台的 ' + dropped + ' 台并入网段点');
+        }
+        if (fe.observed) {
+            parts.push('观测通信已画 ' + fe.observed + ' 条'
+                       + (fe.obsInner ? '，段内 ' + fe.obsInner + ' 条不画' : ''));
+        } else if (fe.obsSkipped) {
+            parts.push('观测通信 ' + fe.obsSkipped + ' 条默认不画');
+        }
+        return parts.join(' · ');
+    }
+
+    function tierBands(nodes) {
+        // 列号（tier）由后端在拓扑层算：从平台沿"配置声明"的边走了几跳就是第几列。
+        // 前端不按边自己推一遍，否则等于给同一件事写第二套口径。
+        var byTier = {};
+        nodes.forEach(function (n) {
+            var t = n.tier || 0;
+            if (!byTier[t]) byTier[t] = [];
+            byTier[t].push(n);
+        });
+        var tiers = Object.keys(byTier).map(Number).sort(function (a, b) { return a - b; });
+        tiers.forEach(function (t) { byTier[t].sort(cmpState); });
+        return {byTier: byTier, tiers: tiers};
+    }
+
+    function graphHeight() {
+        if (boardEl.classList.contains('lb-focus')) {
+            // 放大时贴着视口：纳管主机几十台也不把页面撑出滚动条，
+            // 装不下的部分交给图的拖动与缩放。
+            return Math.max(460, Math.min(window.innerHeight - 250, 1300));
+        }
+        return isHome ? 420 : 520;
+    }
+
+    function renderGraph(d) {
+        var box = document.getElementById('lb-graph');
+        var f = foldNodes(d.nodes);
+        var dropped = cutExpanded(f);
+        var present = {};
+        f.nodes.forEach(function (n) { present[n.id] = true; });
+        var fe = foldEdges(d.edges, f.idMap, present);
+        var bands = tierBands(f.nodes);
+        var H = graphHeight();
+        // 一列放不下就向右另起一列（还在同一个层级带里），而不是把高度无限撑长。
+        var perCol = Math.max(4, Math.floor((H - HEAD_PAD) / ROW_H));
+        var slots = 0;
+        bands.tiers.forEach(function (t) {
+            slots += Math.ceil(bands.byTier[t].length / perCol);
+        });
+        box.style.height = H + 'px';
+        graph.resize();
+        var bandW = Math.max(110, Math.min(BAND_W, (box.clientWidth || 800) / Math.max(slots, 1)));
+        var pos = {}, cursor = 0;
+        bands.tiers.forEach(function (t) {
+            var list = bands.byTier[t];
+            var subs = Math.ceil(list.length / perCol);
+            list.forEach(function (n, idx) {
+                var sub = Math.floor(idx / perCol);
+                var rows = Math.min(perCol, list.length - sub * perCol);
+                pos[n.id] = {
+                    x: (cursor + sub - (slots - 1) / 2) * bandW,
+                    y: ((idx % perCol) - (rows - 1) / 2) * ROW_H
+                };
+            });
+            cursor += subs;
+        });
+        // 分类取自载荷里节点自己的 category_text，不在这里另列一套名单：
+        // 探测层加一类而模板没跟上时，硬编码的 indexOf 会把新节点归到错误的类目里，
+        // 图上看不出来，只有人盯着图才会发现"某某怎么跑到业务应用那一堆去了"。
+        var cats = [];
+        var nodes = f.nodes.map(function (n) {
+            if (cats.indexOf(n.category_text) < 0) cats.push(n.category_text);
+            var isNa = n.state === 'na';
+            var p = pos[n.id] || {x: 0, y: 0};
+            return {
+                id: n.id, name: n.name, x: p.x, y: p.y,
+                symbolSize: n.category === 'platform' ? 46
+                            : (n.isBucket ? (n.state === 'down' ? 44 : 38)
+                            : (n.state === 'down' ? 28 : 22)),
+                category: cats.indexOf(n.category_text),
+                itemStyle: {
+                    color: COLOR[n.state] || COLOR.na,
+                    opacity: n.state === 'unknown' ? 0.5 : 1,
+                    borderColor: isNa ? '#a36433' : (n.isBucket ? '#6b6b6b' : 'transparent'),
+                    borderWidth: isNa ? 2 : (n.isBucket ? 1 : 0)
+                },
+                lb: n
+            };
+        });
+        var links = fe.edges.map(function (e) {
+            return {
+                source: e.source, target: e.target,
+                lineStyle: {
+                    color: e.state === 'down' ? COLOR.down
+                         : (e.state === 'unknown' ? '#b8b8b8' : COLOR.up),
+                    type: KINDLINE[e.kind] || 'solid',
+                    width: 1.6, curveness: e.kind === 'observed' ? 0.12 : 0.04,
+                    opacity: e.state === 'unknown' ? 0.45 : 0.8
+                },
+                lb: e
+            };
+        });
+        graph.setOption({
+            tooltip: {
+                formatter: function (p) {
+                    if (p.dataType === 'node') {
+                        var n = p.data.lb;
+                        var lines = [n.name];
+                        if (n.isBucket) {
+                            // 桶不套 stateText：它的"原因"永远是空的，
+                            // 报"原因未记录"只会让人以为探测程序出了错。
+                            lines.push('在线 ' + n.up + ' / 离线 ' + n.down
+                                       + ' / 无法判定 ' + (n.unknown || 0));
+                            lines.push(n.rest ? '这些主机未单独画点，明细见右侧列表'
+                                              : '点击展开这些主机');
+                        } else {
+                            lines.push('状态：' + stateText(n));
+                        }
+                        if (n.ip) lines.push('地址：' + n.ip + (n.port ? ':' + n.port : ''));
+                        if (n.availability !== null && n.availability !== undefined) {
+                            lines.push('可用率：' + n.availability + '%（样本 ' + n.samples + ' 轮）');
+                        }
+                        if (n.down_streak >= 2) lines.push('已连续 ' + n.down_streak + ' 轮离线');
+                        lines.push('类别：' + n.category_text);
+                        lines.push('层级：第 ' + ((n.tier || 0) + 1) + ' 列');
+                        return lines.join('\n');
+                    }
+                    var e = p.data.lb;
+                    var k = { declared: '配置声明的依赖', observed: '观测到的通信', business: '业务归属' };
+                    var out = [k[e.kind] || e.kind, e.label || ''];
+                    if (e.folded) out.push('端点已折叠到网段');
+                    if (e.merged > 1) out.push('折叠了 ' + e.merged + ' 条同类边');
+                    if (e.last_seen) out.push('最近观测：' + e.last_seen + '（累计 ' + e.hits + ' 次）');
+                    return out.filter(Boolean).join('\n');
+                }
+            },
+            legend: { show: false },
+            series: [{
+                type: 'graph', layout: 'none', roam: true, draggable: true,
+                categories: cats.map(function (c) { return { name: c }; }),
+                data: nodes, links: links,
+                // 名字一律放在点正下方：横向摆位时右侧标签会压到下一列，
+                // 纵向留的行高正好够放一行标签。展开一个网段就是几十条主机名，
+                // 不截断的话长的名字会盖住整列——完整名在 tooltip 和右侧明细里。
+                label: { show: true, position: 'bottom', distance: 5,
+                         fontSize: 11, color: '#3a3a3a',
+                         width: 150, overflow: 'truncate', ellipsis: '…', align: 'center' },
+                labelLayout: { hideOverlap: true },
+                emphasis: { focus: 'adjacency', label: { fontWeight: 'bold' } },
+                lineStyle: { opacity: 0.8 }
+            }]
+        }, true);
+        document.getElementById('lb-graph-note').textContent = graphNote(f, dropped, fe);
+        var cb = document.getElementById('lb-collapse');
+        cb.classList.toggle('d-none', !Object.keys(expanded).length);
+    }
+
+    function renderTicker(d) {
+        var box = document.getElementById('lb-ticker');
+        box.innerHTML = '';
+        (d.carousel || []).forEach(function (it) {
+            var w = el('div', 'item lv-' + it.level + ' p-2 pl-3 rounded bg-light');
+            w.appendChild(el('div', 'small text-muted mb-1', it.time || '本轮口径'));
+            w.appendChild(el('div', 'small', it.text));
+            box.appendChild(w);
+        });
+        document.getElementById('lb-ticker-count').textContent =
+            (d.carousel || []).length + ' 条';
+        tickerIdx = 0;
+        stepTicker(0);
+    }
+
+    function stepTicker(i) {
+        var items = document.querySelectorAll('#lb-ticker .item');
+        if (!items.length) return;
+        items.forEach(function (n) { n.classList.remove('active'); });
+        items[(i + items.length) % items.length].classList.add('active');
+        tickerIdx = (i + items.length) % items.length;
+    }
+
+    function nodeRowEl(n) {
+        var r = el('div', 'row-x');
+        var left = el('div');
+        left.appendChild(el('div', 'small fw-semibold', n.name));
+        left.appendChild(el('div', 'mono', n.ip + (n.port ? ':' + n.port : '')));
+        var right = el('div', 'text-end');
+        var dot = el('span', 'dot');
+        dot.style.cssText = 'display:inline-block;width:9px;height:9px;border-radius:50%;'
+            + 'margin-right:4px;background:' + COLOR[n.state]
+            + ';opacity:' + (n.state === 'unknown' ? .5 : 1);
+        var tag = el('span', 'small');
+        tag.appendChild(dot);
+        tag.appendChild(document.createTextNode(
+            n.state === 'up' ? '在线' : n.state === 'down' ? '离线' : '无法判定'));
+        right.appendChild(tag);
+        var av = n.availability === null || n.availability === undefined
+            ? '—' : n.availability + '%';
+        right.appendChild(el('div', 'mono lb-avail-na', av
+            + (n.down_streak >= 2 ? ' · 连续' + n.down_streak + '轮' : '')));
+        r.appendChild(left);
+        r.appendChild(right);
+        r.title = stateText(n);
+        return r;
+    }
+
+    function paintNodePage() {
+        var box = document.getElementById('lb-nodes');
+        var pages = Math.max(1, Math.ceil(nodeRows.length / NODE_PAGE));
+        // 60 秒一次的轮询会重算 nodeRows（机器上下线、顺序变化），
+        // 这里只把页码折回有效范围，不重置：正盯着第 3 页的人不该被轮询拽回第 1 页。
+        if (nodePage < 0) nodePage = pages - 1;
+        if (nodePage >= pages) nodePage = 0;
+        box.innerHTML = '';
+        if (!nodeRows.length) {
+            box.appendChild(el('p', 'small text-muted', '本轮没有可显示的探测节点。'));
+        } else {
+            nodeRows.slice(nodePage * NODE_PAGE, nodePage * NODE_PAGE + NODE_PAGE)
+                    .forEach(function (n) { box.appendChild(nodeRowEl(n)); });
+        }
+        document.getElementById('lb-nodes-page').textContent =
+            '第 ' + (nodePage + 1) + '/' + pages + ' 页 · 共 ' + nodeRows.length + ' 个';
+    }
+
+    function renderNodes(d) {
+        var rows = d.nodes.filter(function (n) { return n.state !== 'na'; });
+        // 先离线、再无法判定、最后在线：好的东西不需要占用视线。
+        // 排序是全局的，所以离线的一定在第 1 页——自动翻页翻到哪儿都不会漏掉告警。
+        var rank = { down: 0, unknown: 1, up: 2 };
+        rows.sort(function (a, b) {
+            if (rank[a.state] !== rank[b.state]) return rank[a.state] - rank[b.state];
+            return (b.down_streak || 0) - (a.down_streak || 0);
+        });
+        nodeRows = rows;
+        paintNodePage();
+    }
+
+    function renderTrend(d) {
+        var t = d.trend || [];
+        trend.setOption({
+            tooltip: { trigger: 'axis' },
+            legend: { data: ['在线', '离线', '无法判定'], top: 0 },
+            grid: { left: 42, right: 18, top: 30, bottom: 26 },
+            xAxis: { type: 'category', data: t.map(function (x) { return x.time; }),
+                     axisLabel: { fontSize: 10 } },
+            yAxis: { type: 'value', minInterval: 1 },
+            series: [
+                { name: '在线', type: 'line', smooth: true, data: t.map(function (x) { return x.up; }),
+                  itemStyle: { color: COLOR.up } },
+                { name: '离线', type: 'line', smooth: true, data: t.map(function (x) { return x.down; }),
+                  itemStyle: { color: COLOR.down } },
+                { name: '无法判定', type: 'line', step: 'middle',
+                  data: t.map(function (x) { return x.unknown; }),
+                  itemStyle: { color: '#9aa0a6' }, lineStyle: { type: 'dashed' } }
+            ]
+        }, true);
+    }
+
+    function renderGaps(d) {
+        var box = document.getElementById('lb-gaps');
+        box.innerHTML = '';
+        (d.gaps || []).forEach(function (g) { box.appendChild(el('li', '', g)); });
+        // 折叠起来之后，条数就是"这里还有几条口径没看"的唯一提示。
+        document.getElementById('lb-gaps-n').textContent =
+            (d.gaps || []).length ? '（' + d.gaps.length + ' 条）' : '（无）';
+    }
+
+    function renderAll(d) {
+        LAST = d;
+        document.getElementById('lb-loaderr').classList.add('d-none');
+        renderKpis(d);
+        if (graph) { renderGraph(d); } else { noChart('lb-graph', '调用链路图'); }
+        renderTicker(d);
+        renderNodes(d);
+        if (trend) { renderTrend(d); } else { noChart('lb-trend', '存活曲线'); }
+        renderGaps(d);
+    }
+
+    function load() {
+        fetch(API, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+            .then(function (r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.json();
+            })
+            .then(renderAll)
+            .catch(function () {
+                // 取不到数据时必须说出来，而不是留着一屏上一次的结果装作还在更新。
+                document.getElementById('lb-loaderr').classList.remove('d-none');
+                document.getElementById('lb-updated').textContent = '看板数据读取失败';
+            });
+    }
+
+    load();
+    // 60 秒：一轮探活最快也是 5 分钟，再密只是加重聚合查询。
+    setInterval(load, 60000);
+
+    document.getElementById('lb-ticker-prev').onclick = function () { stepTicker(tickerIdx - 1); };
+    document.getElementById('lb-ticker-next').onclick = function () { stepTicker(tickerIdx + 1); };
+    setInterval(function () {
+        if (!document.getElementById('lb-ticker-auto').checked) return;
+        stepTicker(tickerIdx + 1);
+    }, 4000);
+
+    document.getElementById('lb-nodes-prev').onclick = function () { nodePage -= 1; paintNodePage(); };
+    document.getElementById('lb-nodes-next').onclick = function () { nodePage += 1; paintNodePage(); };
+    // 鼠标停在明细上就暂停：正看着某一页却被轮播翻走，比不轮播更讨人嫌。
+    var nodesBox = document.getElementById('lb-nodes');
+    nodesBox.addEventListener('mouseenter', function () { nodeHover = true; });
+    nodesBox.addEventListener('mouseleave', function () { nodeHover = false; });
+    setInterval(function () {
+        if (nodeHover || !document.getElementById('lb-nodes-auto').checked) return;
+        nodePage += 1;
+        paintNodePage();
+    }, 5000);
+
+    // 首页没有这个按钮（见文件头注释），所以取不到就直接跳过，不能让它抛异常
+    // 连带把上面的轮播定时器一起断掉。
+    var focusBtn = document.getElementById('lb-focus');
+    if (focusBtn) {
+        focusBtn.onclick = function () {
+            var on = boardEl.classList.toggle('lb-focus');
+            focusBtn.textContent = on ? '退出放大' : '放大到整屏';
+            focusBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+            // 列宽是按容器宽度算出来的，所以放大后必须整张重画；
+            // 只调 graph.resize() 会把列距留在旧尺寸上，图会挤在一边。
+            if (graph && LAST) { renderGraph(LAST); }
+        };
+    }
+
+    var obsBtn = document.getElementById('lb-observed');
+    obsBtn.onchange = function () {
+        showObserved = !!obsBtn.checked;
+        if (LAST) renderGraph(LAST);
+    };
+    document.getElementById('lb-collapse').onclick = function () {
+        expanded = {};
+        if (LAST) renderGraph(LAST);
+    };
+})();
+</script>

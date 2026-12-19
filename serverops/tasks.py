@@ -85,3 +85,91 @@ def run_chat_reply(message_id):
     msg.status = 'done' if msg.ok else 'failed'
     msg.save(update_fields=['content', 'ok', 'error', 'model', 'latency_ms', 'status'])
     return {'ok': msg.ok, 'error': msg.error}
+
+
+def _stream_redis():
+    """问答流式通道用的 Redis 连接。复用 Celery broker 那台 Redis：
+    key 带 vmp:chat: 前缀、15 分钟 TTL，不会与队列互扰。任何失败返回 None——
+    Redis 挂了问答照样完成落库，只是前端退化为整段出现（SSE 端点有 DB 兜底）。"""
+    try:
+        import redis as redis_mod
+        from django.conf import settings
+        return redis_mod.Redis.from_url(settings.CELERY_BROKER_URL,
+                                        socket_connect_timeout=3, socket_timeout=3)
+    except Exception:
+        logger.warning('问答流式 Redis 初始化失败（退化整段返回）', exc_info=True)
+        return None
+
+
+def _buf_key(message_id):
+    return 'vmp:chat:buf:%s' % message_id
+
+
+@shared_task(name='serverops.chat_reply_stream')
+def run_chat_reply_stream(message_id):
+    """流式生成一条问答回复：增量推到 Redis 列表，SSE 端点按序读给前端。
+
+    与 run_chat_reply 落库口径完全一致（content/ok/error/model/latency_ms/status
+    六字段、done/failed 判定），Redis 只是转发通道不是事实源——事实只写在
+    ChatMessage 表里，断流重连/页面刷新后 SSE 端点会重放缓冲或整段兜底。
+    队列：vmp_fast（见 settings.CELERY_TASK_ROUTES），与批量执行互不阻塞。
+    """
+    import json as _json
+
+    from serverops.models import ChatMessage
+    from serverops.services import chat
+
+    msg = ChatMessage.objects.filter(pk=message_id).first()
+    if not msg:
+        logger.warning('serverops 流式问答消息不存在: %s', message_id)
+        return {'ok': False, 'error': '消息不存在'}
+
+    prior = list(ChatMessage.objects.filter(session=msg.session, id__lt=msg.id)
+                 .order_by('id'))
+    question = ''
+    history = prior
+    for m in reversed(prior):
+        if m.role == 'user':
+            question = m.content or ''
+            history = prior[:prior.index(m)]
+            break
+
+    r = _stream_redis()
+    key = _buf_key(message_id)
+
+    def push(obj):
+        if r is None:
+            return
+        try:
+            r.rpush(key, _json.dumps(obj, ensure_ascii=False))
+            r.expire(key, 900)
+        except Exception:
+            logger.warning('问答流式缓冲写入失败（继续生成，不影响落库）', exc_info=True)
+
+    final = None
+    try:
+        for ev in chat.ask_stream(question, os_type=msg.os_type, host=msg.host,
+                                  history=history):
+            if ev.get('type') == 'done':
+                final = ev
+                break
+            push({'t': ev.get('type'), 'text': ev.get('text') or '',
+                  'chars': ev.get('chars') or 0})
+    except Exception as exc:
+        logger.exception('serverops 流式问答 #%s 执行异常', message_id)
+        final = {'ok': False, 'text': '', 'model': '', 'latency_ms': 0,
+                 'error': '任务执行异常：%s: %s' % (type(exc).__name__, exc)}
+    if final is None:
+        final = {'ok': False, 'text': '', 'model': '', 'latency_ms': 0,
+                 'error': '模型通道未返回结果'}
+
+    msg.content = final.get('text') or ''
+    msg.ok = bool(final.get('ok'))
+    msg.error = (final.get('error') or '')[:2000]
+    msg.model = (final.get('model') or '')[:128]
+    msg.latency_ms = int(final.get('latency_ms') or 0)
+    msg.status = 'done' if msg.ok else 'failed'
+    msg.save(update_fields=['content', 'ok', 'error', 'model', 'latency_ms', 'status'])
+    push({'t': 'done', 'ok': msg.ok, 'error': msg.error,
+          'model': msg.model, 'latency_ms': msg.latency_ms})
+    return {'ok': msg.ok, 'error': msg.error}

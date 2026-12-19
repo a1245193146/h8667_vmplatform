@@ -48,6 +48,14 @@ def _read_include(path, base_dir, depth):
         if matched:
             files = matched
             break
+    # 备份/禁用文件黑名单：include 写成 conf.d/*（无扩展名限制）时，
+    # site.bak.conf、x.conf.disabled 这类"没启用的项"会被 glob 命中当有效配置解析，
+    # 产出一堆假域名候选。按文件名分段判定（site.bak.conf 的 bak 在中缀，
+    # endswith 挡不住）：任一段是备份标记词即滤除。
+    _SKIP_SEGS = {'bak', 'old', 'orig', 'disabled', 'swp', 'tmp'}
+    files = [f for f in files if not (
+        any(seg in _SKIP_SEGS for seg in os.path.basename(f).lower().split('.'))
+        or f.endswith('~'))]
     for fp in files:
         try:
             with open(fp) as f:
@@ -167,6 +175,25 @@ def _walk_upstreams(nodes, out):
             _walk_upstreams(n['children'], out)
 
 
+def _walk_roots(nodes, out, scope='server'):
+    """收集一个 server 块内的 root 指令，保留它所在的作用域。
+
+    只用于文件路径关联，不把 alias 或 proxy_pass 路径混入。相对路径和带变量
+    的路径仍原样上报，由 Django 侧决定是否可用于匹配。
+    """
+    for n in nodes:
+        if n['directive'] == 'root' and n.get('args'):
+            raw = n['args'][0].strip().strip('"').strip("'")
+            if raw and not any(x.get('path') == raw and x.get('scope') == scope
+                               for x in out):
+                out.append({'path': raw, 'scope': scope})
+        elif n['directive'] == 'location' and n.get('children'):
+            loc = n['args'][0] if n.get('args') else ''
+            _walk_roots(n['children'], out, 'location %s' % loc)
+        elif n.get('children'):
+            _walk_roots(n['children'], out, scope)
+
+
 def _walk_servers(nodes, out):
     for n in nodes:
         if n['directive'] == 'server' and n['children']:
@@ -196,6 +223,8 @@ def _walk_servers(nodes, out):
                 m = re.match(r'https?://([^/;]+)', pp)
                 if m:
                     proxy_upstreams.append(m.group(1))
+            roots = []
+            _walk_roots(n['children'], roots)
             out.append({
                 'server_name': [x for x in server_names if x and x != '_'],
                 'listen': listens,
@@ -203,6 +232,7 @@ def _walk_servers(nodes, out):
                 'error_log': error_log,
                 'proxy_upstreams': sorted(set(proxy_upstreams)),
                 'locations': locations,
+                'roots': roots,
             })
         if n['children']:
             _walk_servers(n['children'], out)

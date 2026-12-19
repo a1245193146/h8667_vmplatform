@@ -5,8 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}信息系统运维平台{% endblock %}</title>
     {% load static %}
+    {% load vmp_static %}
     <link href="{% static 'resize/css/bootstrap.min.css' %}" rel="stylesheet">
-    <link href="{% static 'resize/css/custom.css' %}" rel="stylesheet">
+    {# custom.css / vmp.js 走 vmp_static 带内容版本号：不带版本时浏览器一直用旧缓存， #}
+    {# 发新版样式用户看不到（就是"文字还顶到边框"那个反馈的成因）。 #}
+    <link href="{% vmp_static 'resize/css/custom.css' %}" rel="stylesheet">
     {% block extra_css %}{% endblock %}
     <style>
         /* 下拉菜单延续低饱和暖色主题 */
@@ -34,6 +37,10 @@
             <div class="collapse navbar-collapse" id="navbarNav">
                 <ul class="navbar-nav me-auto">
                     <li class="nav-item"><a class="nav-link" href="{% url 'index' %}">首页</a></li>
+                    {# 首页现在就是链路看板，但看板还得有个能直接跳回来的入口： #}
+                    {# 首页被审批提醒、快捷入口挤在上方时，大屏页是唯一干净的视图。 #}
+                    <li class="nav-item"><a class="nav-link" href="{% url 'lb_board' %}">链路看板</a></li>
+                    <li class="nav-item"><a class="nav-link" href="{% url 'rp_index' %}">报表管理</a></li>
                     <!-- 磁盘扩容 -->
                     <li class="nav-item dropdown">
                         <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
@@ -214,7 +221,7 @@
     </footer>
 
     <script src="{% static 'resize/js/bootstrap.bundle.min.js' %}"></script>
-    <script src="{% static 'resize/js/vmp.js' %}"></script>
+    <script src="{% vmp_static 'resize/js/vmp.js' %}"></script>
     <script>
         function doLogout() {
             if (!confirm('确定要退出登录吗？')) return;

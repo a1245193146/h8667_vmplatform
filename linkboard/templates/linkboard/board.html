@@ -1,0 +1,10 @@
+{% extends "resize/base.html" %}
+
+{% block title %}链路看板 - 信息系统运维平台{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-4 vmp-fade-in">
+    {# 看板本体在 _board.html：首页嵌的是同一份实现，两边颜色口径不可能分叉。 #}
+    {% include 'linkboard/_board.html' with mode='board' %}
+</div>
+{% endblock %}

@@ -209,7 +209,8 @@
                                 {% if m.host %} · <span class="vmp-code">{{ m.host }}</span>{% endif %}
                             </div>
                             {% if m.status == 'pending' %}
-                            <div class="vmp-msg-body" data-pending-id="{{ m.pk }}">
+                            <div class="vmp-msg-body" data-pending-id="{{ m.pk }}"
+                                 data-pending-at="{{ m.created_at|date:'c' }}">
                                 <span class="vmp-skeleton d-inline-block" style="width:60%;">生成中</span>
                             </div>
                             {% elif m.status == 'failed' %}
@@ -975,37 +976,99 @@
         scrollBottom();
     }
 
-    function poll(id, node, tries) {
-        tries = tries || 0;
-        window.vmpFetch(POLL_URL + id + '/')
+    /* 轮询节奏：思考型模型正常 10~60 秒出结果，所以前 60 秒查得密。
+       问答已走独立的 vmp_fast 队列，批量下发再久也压不到它；但仍保留
+       间隔逐步放宽、一直等到结果的写法——vLLM 本身负载高时也会慢，
+       界面上如实报已等多久。 */
+    var WAIT_CEILING_MS = 20 * 60 * 1000;
+    var pollState = null;
+
+    function pollGap(tries) {
+        if (tries < 30) { return 2000; }      // 前 ~60 秒
+        if (tries < 90) { return 5000; }      // 1~2.5 分钟
+        return 10000;                          // 之后每 10 秒
+    }
+
+    function fmtWait(sec) {
+        return sec < 60 ? (sec + ' 秒') : ((sec / 60).toFixed(1) + ' 分钟');
+    }
+
+    function pendingMeta(st) {
+        var meta = st.node.querySelector('.vmp-msg-meta');
+        if (!meta) { return; }
+        var sec = Math.round((Date.now() - st.t0) / 1000);
+        if (sec < 75) {
+            meta.textContent = '大模型 · 思考中（已等 ' + fmtWait(sec) + '）';
+            return;
+        }
+        /* 超过一分半还在等，得把原因说出来，否则人只会以为卡死了 */
+        meta.innerHTML = '大模型 · 思考中（已等 ' + esc(fmtWait(sec)) + '）' +
+            '<span class="vmp-hint ms-1">问答通道与批量执行相互独立，不受其排队影响；' +
+            '本页会继续等，答案一到就显示，不用刷新</span>';
+    }
+
+    function startPoll(id, node, t0) {
+        var st = {id: id, node: node, tries: 0, done: false, timer: null,
+                  t0: t0 || Date.now()};
+        pollState = st;
+        poll(st);
+        return st;
+    }
+
+    function poll(st) {
+        window.vmpFetch(POLL_URL + st.id + '/', {cache: 'no-store'})
             .then(function (r) { return r.json(); })
             .then(function (d) {
-                if (d.finished) { fillAnswer(node, d); sending = false; $('btnSend').disabled = !LLM_OK; return; }
-                /* 思考型模型 10~60 秒；轮询上限给到 5 分钟，超时后不再假装还在等 */
-                if (tries > 150) {
-                    fillAnswer(node, {status: 'failed',
-                        error: '等待超过 5 分钟仍无结果。模型服务可能不可用，请到「配置管理」测试连通性。'});
+                if (st.done) { return; }
+                if (d.finished) {
+                    st.done = true;
+                    fillAnswer(st.node, d);
                     sending = false; $('btnSend').disabled = !LLM_OK;
                     return;
                 }
-                setTimeout(function () { poll(id, node, tries + 1); }, 2000);
+                st.tries += 1;
+                pendingMeta(st);
+                if (Date.now() - st.t0 > WAIT_CEILING_MS) {
+                    st.done = true;
+                    fillAnswer(st.node, {status: 'failed',
+                        error: '等了 20 分钟仍没有结果。请到「配置管理」测试大模型连通性，' +
+                               '并确认 vmp_fast worker 已启动（问答任务走独立队列，' +
+                               '没有 worker 消费就会一直停着）；' +
+                               '这条提问已经入库，刷新本页仍能看到后来的答案。'});
+                    sending = false; $('btnSend').disabled = !LLM_OK;
+                    return;
+                }
+                st.timer = setTimeout(function () { poll(st); }, pollGap(st.tries));
             })
             .catch(function () {
-                setTimeout(function () { poll(id, node, tries + 1); }, 5000);
+                if (st.done) { return; }
+                st.tries += 1;
+                st.timer = setTimeout(function () { poll(st); }, 5000);
             });
     }
+
+    /* 切到别的标签页时，浏览器会把定时器降到每分钟才放行一次，回来时可能正好
+       错过了答案落库的那一瞬——表现就是"模型早答完了，页面还挂着思考中"。
+       所以回到本页时立刻补查一次。 */
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden || !pollState || pollState.done) { return; }
+        if (pollState.timer) { clearTimeout(pollState.timer); pollState.timer = null; }
+        poll(pollState);
+    });
 
     document.querySelectorAll('.vmp-md').forEach(renderMd);
     scrollBottom();
 
-    /* 刷新页面时若上一条还在生成，继续轮询，别让答案永远卡在骨架屏上 */
+    /* 刷新页面时若上一条还在生成，继续轮询，别让答案永远卡在骨架屏上。
+       计时起点用这条记录的入库时间，否则刷一次页面就把已等的时间清零了。 */
     document.querySelectorAll('[data-pending-id]').forEach(function (el) {
         var id = el.getAttribute('data-pending-id');
         var node = el.closest('.vmp-msg');
+        var ts = Date.parse(el.getAttribute('data-pending-at') || '');
         el.removeAttribute('data-pending-id');
         sending = true;
         $('btnSend').disabled = true;
-        poll(id, node, 0);
+        startPoll(id, node, isNaN(ts) ? 0 : ts);
     });
 
     function send() {
@@ -1031,7 +1094,7 @@
                   window.vmpToast(res.data.error || '发送失败', 'bad');
                   return;
               }
-              poll(res.data.id, node, 0);
+              startPoll(res.data.id, node);
           })
           .catch(function (e) {
               fillAnswer(node, {status: 'failed', error: '请求异常：' + e});

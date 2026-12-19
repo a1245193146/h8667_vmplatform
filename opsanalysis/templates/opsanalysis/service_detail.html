@@ -45,6 +45,50 @@
     </div>
     {% endif %}
 
+    {% if svc.supervisor_group or svc.nginx_roots or svc.association_evidence %}
+    <div class="card mb-3">
+        <div class="vmp-card-head">
+            <h2>自动发现上下文</h2>
+            <span class="vmp-hint">只读；由发现引擎维护，人工登记不会被覆盖</span>
+        </div>
+        <div class="card-body">
+            {% if svc.supervisor_group %}
+            <div class="mb-2">
+                <span class="text-muted small me-2">Supervisor 分组</span>
+                <span class="vmp-tag vmp-tag-accent">{{ svc.supervisor_group }}</span>
+            </div>
+            {% endif %}
+            {% if svc.nginx_roots %}
+            <div class="mb-3">
+                <div class="text-muted small mb-1">Nginx 站点目录（root）</div>
+                {% for root in svc.nginx_roots %}
+                <code class="me-2">{{ root }}</code>
+                {% endfor %}
+            </div>
+            {% endif %}
+            {% if svc.association_evidence %}
+            <div class="table-responsive">
+                <table class="table table-sm mb-0 align-middle vmp-table">
+                    <thead><tr><th>结果</th><th>规则</th><th>依据</th></tr></thead>
+                    <tbody>
+                    {% for ev in svc.association_evidence %}
+                        <tr>
+                            <td class="text-nowrap">
+                                {% if ev.applied %}<span class="vmp-tag vmp-tag-ok">已识别</span>
+                                {% else %}<span class="vmp-tag vmp-tag-warn">有歧义，未合并</span>{% endif %}
+                            </td>
+                            <td class="text-nowrap">{{ ev.title|default:ev.rule }}</td>
+                            <td class="small">{{ ev.reason }}</td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+
     <form method="post" action="{% url 'ops_service_update' svc.pk %}">
         {% csrf_token %}
         <div class="card mb-3">

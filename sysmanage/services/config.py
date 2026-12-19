@@ -106,6 +106,27 @@ EDITABLE = [
     ('AV_EVENT_IDS', 'av', 'intlist', False,
      '采集的 Defender 事件 ID（1116 发现/1117 处置/1118 未处置/1119 已清理）', None),
 
+    # ---- 报表 ----
+    # 这一组全部是非凭据的数字/开关。刻意**不**把 REPORT_CONFIG.FONT_PATH 放进来：
+    # 那等于"让网页指定一个服务端去读取的文件路径"，而改字体的人本来就要能登服务器，
+    # 所以它只留环境变量 VMP_RPT_FONT_PATH 这一条路。
+    ('REPORT_CONFIG.MAX_DAYS', 'report', 'int', False,
+     '单次报表统计区间上限（天）。区间越长聚合查询越多，而 worker 是 -P solo 单进程，'
+     '生成期间采集/下发/探活全都排在后面，不宜调大', 370),
+    ('REPORT_CONFIG.TOP_N', 'report', 'int', False,
+     'TOP 榜取前几项（威胁名、申请人、主机各取前 N 名）', 8),
+    ('REPORT_CONFIG.ADVICE_MAX', 'report', 'int', False,
+     '一份报表最多输出几条"下一步建议"。超出按严重度截断，'
+     '页面与 PDF 会写明截掉了几条——不会假装只剩这几条', 12),
+    ('REPORT_CONFIG.DISPOSE_TIMELY_DAYS', 'report', 'int', False,
+     '处置及时率口径：病毒检出后 N 天内完成处置算及时', 7),
+    ('REPORT_CONFIG.ALLOW_DETAIL_IPS', 'report', 'bool', False,
+     '报表与 PDF 里可否出现具体主机 IP。PDF 会被带出机器，默认允许是因为'
+     '汇报要点到具体机器；要收紧就置否后重新生成一份', True),
+    ('REPORT_CONFIG.ALLOW_APPLICANT_NAMES', 'report', 'bool', False,
+     '报表与 PDF 里可否出现申请人姓名明细。默认否：姓名是个人信息，'
+     'TOP-N 计数已经足够说明工作量', False),
+
     # ---- 平台 ----
     ('SYS_EXECLOG_KEEP_DAYS', 'system', 'int', False,
      '执行留痕保留天数（playbook/ansible/shell/sync）', 90),

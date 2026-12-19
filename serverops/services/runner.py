@@ -26,6 +26,7 @@ ansible 原文并把任务标 failed，绝不"猜"一个看起来正常的结果
 import base64
 import json
 import logging
+import re
 import time
 
 from django.conf import settings
@@ -163,13 +164,18 @@ def build_command(job, targets):
     return '%scd %s && %s%s' % (export, workdir, env, ' '.join(bits))
 
 
-def parse_adhoc(raw):
-    """把 JSON callback 的输出解析成逐主机结果；解析不出返回 None。
+def parse_adhoc(raw, hosts=None):
+    """把 ansible 的输出解析成逐主机结果；解析不出返回 None。
 
     返回 None 与返回 [] 是两件不同的事：
       [] → ansible 正常跑完但没匹配到任何主机（inventory 里没有这些 IP）
-      None → 输出根本不是预期的 JSON（ansible 版本不同 / 中途被杀 / 混入了警告）
+      None → 输出根本不是预期的格式（ansible 版本不同 / 中途被杀 / 混入了警告）
     后者必须把原文留给用户看，不能报成"没有主机"。
+
+    认两种 callback 形态，顺序是 JSON 优先：
+      json    —— 本模块下发的就是 ANSIBLE_STDOUT_CALLBACK=json，正常走这条；
+      default —— 控制机的 ansible.cfg 把 stdout_callback 钉回 default、或内网装的是
+                 不带 json callback 的旧版时，输出退回 "IP | CHANGED | rc=0 >>" 文本。
     """
     text = (raw or '').strip()
     if not text:
@@ -177,15 +183,21 @@ def parse_adhoc(raw):
     # 控制机上偶尔会在 JSON 前面吐 [WARNING] 行（例如 inventory 里的主机名重复），
     # 从第一个 '{' 开始截，避免整段 json.loads 直接失败
     idx = text.find('{')
-    if idx < 0:
-        return None
-    try:
-        doc = json.loads(text[idx:])
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(doc, dict):
-        return None
+    doc = None
+    if idx >= 0:
+        try:
+            doc = json.loads(text[idx:])
+        except (ValueError, TypeError):
+            doc = None
+    # 只认 json callback 的骨架（plays/stats）。默认文本形态里 "IP | UNREACHABLE! => {"
+    # 的那段 JSON 也能 loads 成功，但它不是整批结果，误走 JSON 分支会被当成
+    # "一台都没匹配上"。
+    if isinstance(doc, dict) and ('plays' in doc or 'stats' in doc):
+        return _from_json(doc)
+    return _from_default_text(text, hosts)
 
+
+def _from_json(doc):
     out = {}
     order = []
     for play in (doc.get('plays') or []):
@@ -211,27 +223,99 @@ def parse_adhoc(raw):
             out[name] = {'_stats': st}
             order.append(name)
 
-    results = []
-    for name in order:
-        body = out[name]
-        if body.get('unreachable'):
-            status = 'unreachable'
-        elif body.get('skipped'):
-            status = 'skipped'
-        elif body.get('failed') or (body.get('rc') not in (None, 0)):
-            status = 'failed'
-        else:
-            status = 'ok'
-        results.append({
-            'host': str(name),
-            'status': status,
-            'rc': body.get('rc') if isinstance(body.get('rc'), int) else None,
-            'stdout': body.get('stdout') or '\n'.join(body.get('stdout_lines') or []) or '',
-            'stderr': body.get('stderr') or '',
-            'msg': body.get('msg') or '',
-            'duration_ms': _delta_ms(body.get('delta')),
-        })
-    return results
+    return [_normalize(name, out[name]) for name in order]
+
+
+# ansible 默认 callback 的逐主机结果头（json 之外的另一形态）：
+#   192.168.188.115 | CHANGED | rc=0 >>
+#   web1 | FAILED! => {  ...}
+#   web1 | UNREACHABLE! => { ... }
+# 状态词大小写都认：ANSIBLE_NOCOLOR 之外的环境里有的版本吐小写 changed。
+_TEXT_HEAD_RE = re.compile(
+    r'^(?P<host>[^\s|]+)\s*\|\s*'
+    r'(?P<status>UNREACHABLE|CHANGED|SUCCESS|FAILED|OK)'
+    r'!?\s*(?:\|\s*rc=(?P<rc>-?\d+))?\s*(?:>>|=>)?\s*(?P<rest>.*)$',
+    re.IGNORECASE)
+
+
+def _from_default_text(text, hosts=None):
+    """按默认 callback 的文本形态解析；认不出一台机器就返回 None。
+
+    changed 是 ansible 自己给出的状态词，含义是"执行成功且目标机有变更"，
+    判成 ok 属于读它的原文，不是猜。真正解析不出（没有主机头）时照旧返回
+    None，由调用方保留原文并标 failed。
+    """
+    known = set(str(h) for h in hosts) if hosts else None
+    blocks = []
+    cur = None
+    for line in text.splitlines():
+        if line.startswith('PLAY RECAP'):
+            cur = None
+            continue
+        m = _TEXT_HEAD_RE.match(line.rstrip())
+        name = m.group('host') if m else None
+        # 只认点过名的主机：命令自身的输出里也可能出现 "xxx | CHANGED | rc=0 >>"
+        # 这样的行（在目标机上再跑一次 ansible），把它们当结果就是编故事了。
+        if m and (known is None or name in known):
+            cur = {'host': name, 'status': m.group('status').lower(),
+                   'rc': int(m.group('rc')) if m.group('rc') else None,
+                   'body': [m.group('rest')] if m.group('rest').strip() else []}
+            blocks.append(cur)
+        elif cur is not None and line.strip():
+            cur['body'].append(line)
+
+    results = [_normalize(b['host'], _body_from_text(b)) for b in blocks]
+    return results or None
+
+
+def _body_from_text(b):
+    """把文本块的正文还原成和 JSON callback 同形的结果字典，共用同一套判定。"""
+    body_text = '\n'.join(b['body']).strip('\n')
+    doc = None
+    if body_text.lstrip().startswith('{'):
+        try:
+            doc = json.loads(body_text)
+        except (ValueError, TypeError):
+            doc = None
+    if isinstance(doc, dict):
+        body = dict(doc)
+        if b['rc'] is not None and 'rc' not in body:
+            body['rc'] = b['rc']
+    else:
+        body = {'rc': b['rc'], 'stdout': body_text}
+    if b['status'] == 'unreachable':
+        body['unreachable'] = True
+    elif b['status'] == 'failed':
+        body['failed'] = True
+    elif b['status'] == 'changed':
+        body['changed'] = True
+    if not body.get('msg') and b['status'] in ('failed', 'unreachable') and body_text:
+        # 文本形态下 FAILED => {} 之外还有一批 "FAILED | rc=2 >> + 正文"，
+        # 正文里才是原因，别把它只塞进 stderr 让人自己翻。
+        body['msg'] = body_text[:2000]
+    return body
+
+
+def _normalize(name, body):
+    """一台机器在 callback 里的结果 → 页面用的一条记录。JSON / 文本两条路都走这里。"""
+    if body.get('unreachable'):
+        status = 'unreachable'
+    elif body.get('skipped'):
+        status = 'skipped'
+    elif body.get('failed') or (body.get('rc') not in (None, 0)):
+        status = 'failed'
+    else:
+        status = 'ok'
+    return {
+        'host': str(name),
+        'status': status,
+        'rc': body.get('rc') if isinstance(body.get('rc'), int) else None,
+        'stdout': body.get('stdout') or '\n'.join(body.get('stdout_lines') or []) or '',
+        'stderr': body.get('stderr') or '',
+        'msg': body.get('msg') or '',
+        'duration_ms': _delta_ms(body.get('delta')),
+    }
+
 
 
 def _delta_ms(delta):
@@ -280,7 +364,7 @@ def run_phase(job, targets, phase):
         task_ref=job.exec_ref, initiated_by=job.created_by or 'system', note=note,
     )
 
-    results = parse_adhoc(out)
+    results = parse_adhoc(out, hosts=set(str(t) for t in targets))
     if results is None:
         if not out and err:
             return None, out or err, '控制机命令未返回输出（rc=%s）：%s' % (rc, err[:500])

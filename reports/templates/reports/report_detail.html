@@ -1,0 +1,405 @@
+{% extends "resize/base.html" %}
+{% load static %}
+{% load vmp_static %}
+{% block title %}报表 #{{ snap.pk }} - 信息系统运维平台{% endblock %}
+{% block extra_css %}
+<link href="{% vmp_static 'reports/css/report.css' %}" rel="stylesheet">
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-4 vmp-fade-in">
+
+    <div class="vmp-page-head d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
+        <div>
+            <div class="kicker small text-uppercase text-muted">报表存档 #{{ snap.pk }}</div>
+            <h4 class="mb-1">{{ meta.period_label }}（{{ meta.days }} 天）</h4>
+            <p class="rp-head-note mb-0">
+                状态 <strong>{{ meta.status_label }}</strong>
+                · 生成人 {{ meta.generated_by|default:'—' }}
+                · 建单 {{ meta.created_at }}
+                {% if meta.finished_at %}· 完成 {{ meta.finished_at }}（{{ meta.duration_ms }} ms）{% endif %}
+                {% if meta.fingerprint %}· 数据指纹 {{ meta.fingerprint|slice:':12' }}{% endif %}
+            </p>
+        </div>
+        {% if not print_mode %}
+        <div class="rp-no-print text-nowrap d-flex gap-2 flex-wrap">
+            <a class="btn btn-sm btn-outline-secondary" href="{% url 'rp_index' %}">返回列表</a>
+            {% if ready %}
+            <a class="btn btn-sm btn-outline-secondary" href="{% url 'rp_preview' snap.pk %}">浏览器打印页</a>
+            <a class="btn btn-sm btn-success" href="{% url 'rp_pdf' snap.pk %}">
+                {% if meta.can_pdf %}导出 PDF{% else %}PDF 不可用（未过闸）{% endif %}
+            </a>
+            {% endif %}
+            <form method="post" action="{% url 'rp_generate' %}" class="d-inline">
+                {% csrf_token %}
+                <input type="hidden" name="start" value="{{ snap.period_start|date:'Y-m-d' }}">
+                <input type="hidden" name="end" value="{{ snap.period_end|date:'Y-m-d' }}">
+                <input type="hidden" name="force" value="on">
+                <button type="submit" class="btn btn-sm btn-outline-primary">强制重新生成</button>
+            </form>
+        </div>
+        {% endif %}
+    </div>
+
+    {% if meta.status == 'pending' or meta.status == 'running' %}
+    <div class="alert alert-secondary rp-poll is-on align-items-center" id="rp-poll">
+        <div class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></div>
+        <span id="rp-poll-text">
+            任务已提交（{{ meta.status_label }}），页面每 4 秒查一次状态，生成完成后自动跳到内容。
+            worker 是单进程的，同一时间只有一份报表在算——不用重复点。
+        </span>
+    </div>
+    {% endif %}
+
+    {% if meta.status == 'failed' %}
+    <div class="alert alert-danger">
+        <strong>这份存档生成失败。</strong>
+        <div class="small mt-1">失败原因（已按留痕口径打码）：{{ meta.error|default:'未记录' }}</div>
+        <div class="small mt-2">
+            失败不会产出半成品：宁可不出件，也不会给一份"少打一层码"的报表。
+            按原因修好数据后，用右上角的"强制重新生成"重出一份。
+        </div>
+    </div>
+    {% endif %}
+
+    {% if payload.duplicate_of %}
+    <div class="alert alert-warning rp-no-print">
+        数据指纹与 {% for t in payload.duplicate_of %}<a href="{% url 'rp_detail' t.id %}">#{{ t.id }}</a>（{{ t.period }}）{% if not forloop.last %}、{% endif %}{% endfor %}
+        完全一致——同一区间反复生成而期间数据没有变化。<strong>归档时以最早那份为准</strong>，
+        免得两份内容相同的 PDF 在汇报链上并行流传。
+    </div>
+    {% endif %}
+
+    {% if ready %}
+
+    <div class="rp-headline mb-3">
+        <div class="d-flex justify-content-between align-items-baseline flex-wrap gap-2">
+            <strong>结论</strong>
+            <span>
+                综合得分
+                <span class="vmp-tag vmp-tag-{{ level_class }}">{{ payload.score.total }} / {{ payload.score.judged_max }}</span>
+                <span class="vmp-tag vmp-tag-{{ level_class }}">{{ payload.score.grade }}</span>
+                <span class="rp-hint">判定覆盖 {{ payload.score.coverage_pct }}%</span>
+            </span>
+        </div>
+        <div class="mt-2">{{ payload.headline }}</div>
+    </div>
+
+    <div class="rp-block">
+        <div class="rp-block-title">一、风险评分</div>
+        <p class="rp-hint mb-2">
+            分数只覆盖本期<strong>能判定</strong>的权重；未判定部分不代表没有问题，只代表没采到证据。
+            计分基数 {{ payload.score.judged_max }}，未判定权重 {{ payload.score.unjudged_max }}，本期扣分 {{ payload.score.penalty }}。
+        </p>
+        <div class="table-responsive">
+            <table class="table table-sm mb-0 rp-table">
+                <thead>
+                    <tr><th>维度</th><th class="rp-num">可判定权重</th><th class="rp-num">扣分</th>
+                        <th class="rp-num">得分</th><th>本期扣分项的依据</th></tr>
+                </thead>
+                <tbody>
+                    {% for d in payload.score.dims %}
+                    <tr>
+                        <td>{{ d.label }}</td>
+                        <td class="rp-num">{{ d.judged_max }}</td>
+                        <td class="rp-num">{{ d.penalty }}</td>
+                        <td class="rp-num">{{ d.score }}</td>
+                        <td class="rp-hint">
+                            {% for it in d.items %}{% if it.penalty %}<div>{{ it.key }}：{{ it.basis }}</div>{% endif %}{% endfor %}
+                            {% if not d.penalty %}<span class="text-muted">本维度内各项均在阈值内</span>{% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% if payload.score.unjudged %}
+        <div class="mt-2">
+            <div class="rp-hint mb-1">以下 {{ payload.score.unjudged|length }} 项本期<strong>无法判定</strong>（不代表没有问题，只代表没采到证据）：</div>
+            <ul class="rp-gaps mb-0">
+                {% for u in payload.score.unjudged %}
+                <li>{{ u.dim }}／{{ u.label }}：{{ u.reason }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+    </div>
+
+    <div class="rp-block">
+        <div class="rp-block-title">二、与上一期比较</div>
+        {% if payload.compare.available %}
+        <p class="rp-hint mb-2">基准：<a href="{% url 'rp_detail' payload.compare.prev_id %}">{{ payload.compare.prev_label }}</a>
+            （同区间长度的上一期<strong>已定稿</strong>报表；环比只拿两份都定稿的比，现算的数不能当"上一期"）。</p>
+        <div class="table-responsive">
+            <table class="table table-sm mb-0 rp-table">
+                <thead><tr><th>指标</th><th class="rp-num">本期</th><th class="rp-num">上期</th>
+                    <th class="rp-num">变化</th><th>读数</th></tr></thead>
+                <tbody>
+                    {% for x in payload.compare.rows %}
+                    <tr>
+                        <td>{{ x.label }}</td>
+                        <td class="rp-num">
+                            {% if x.cur is None %}<span class="rp-na">不可统计</span>{% else %}{{ x.cur }}{{ x.unit }}{% endif %}
+                        </td>
+                        <td class="rp-num">
+                            {% if x.prev is None %}<span class="rp-na">不可统计</span>{% else %}{{ x.prev }}{{ x.unit }}{% endif %}
+                        </td>
+                        <td class="rp-num">{% if x.delta is None %}—{% else %}{{ x.delta }}{% endif %}</td>
+                        <td class="rp-hint">
+                            {% if x.delta is None %}两期至少有一期无可统计数据，不作比较
+                            {% elif x.delta == 0 %}持平
+                            {% else %}
+                            {% if x.better == 'low' and x.delta < 0 %}变好
+                            {% elif x.better == 'high' and x.delta > 0 %}变好
+                            {% elif x.better %}变差
+                            {% else %}无好坏指向{% endif %}
+                            （{{ x.delta }}{{ x.unit }}）
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="rp-hint mb-0">{{ payload.compare.reason }}</p>
+        {% endif %}
+    </div>
+
+    <div class="rp-block">
+        <div class="rp-block-title">三、下一步建议</div>
+        <p class="rp-hint mb-2">
+            每条都由本期具体数字触发（依据见最后一列），按严重度排序；
+            不调用大模型，不代替人做处置决定。
+        </p>
+        {% if payload.advice.dropped %}
+        <p class="rp-gap">本期共触发 {{ payload.advice.generated }} 条，按上限（{{ payload.advice.limit }}）截断后呈现前
+            {{ payload.advice.items|length }} 条，其余 {{ payload.advice.dropped }} 条为低优先级——
+            <strong>不是"没有更多问题"</strong>。</p>
+        {% endif %}
+        <div class="table-responsive">
+            <table class="table table-sm mb-0 rp-advice">
+                <thead><tr><th>优先级</th><th>事项</th><th>建议动作</th><th>依据</th></tr></thead>
+                <tbody>
+                    {% for a in payload.advice.items %}
+                    <tr>
+                        <td class="text-nowrap">
+                            {% if a.sev == '高' %}<span class="vmp-tag vmp-tag-bad">{{ a.sev }}</span>
+                            {% elif a.sev == '中' %}<span class="vmp-tag vmp-tag-warn">{{ a.sev }}</span>
+                            {% else %}<span class="vmp-tag">{{ a.sev }}</span>{% endif %}
+                            <span class="rp-hint">{{ a.id }}</span>
+                        </td>
+                        <td>{{ a.dim }}：{{ a.title }}</td>
+                        <td>{{ a.action }}</td>
+                        <td class="rp-basis">{{ a.basis }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="rp-print-break"></div>
+    <div class="rp-block">
+        <div class="rp-block-title">四、分模块指标明细</div>
+        <p class="rp-hint mb-2">
+            每张表下方的"口径"是这张表能不能全信的理由；标了【本期无可判定数据】的模块
+            <strong>不是 0 件，是没采到</strong>。分母为 0 的比率一律显示"不可统计"，不补 0。
+        </p>
+    </div>
+
+    {% for b in payload.blocks %}
+    <div class="rp-block {% if not b.available %}rp-block-blind{% endif %}">
+        <div class="rp-block-title">
+            {{ b.title }}{% if not b.available %}　<span class="vmp-tag vmp-tag-bad">本期无可判定数据</span>{% endif %}
+        </div>
+        <table class="table table-sm mb-2 rp-kpi">
+            <tbody>
+                {% for it in b.items %}
+                <tr>
+                    <td>{{ it.label }}</td>
+                    <td class="rp-kpi-value">
+                        {% if it.value is None %}<span class="rp-na">不可统计</span>
+                        {% else %}{{ it.value }}{{ it.unit }}{% endif %}
+                    </td>
+                    <td class="rp-hint">{{ it.hint }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+
+        {% for k, s in b.series.items %}
+        <div class="rp-block-title small mt-2">{{ b.title }} · {{ k }} 趋势（单位：{{ s.unit|default:'计数' }}）</div>
+        <div class="rp-chart" id="rp-chart-{{ b.key }}-{{ k }}"></div>
+        {% endfor %}
+
+        {% for k, rows in b.top.items %}
+        <div class="rp-block-title small mt-2">{{ b.title }} · {{ k }} TOP</div>
+        <table class="table table-sm mb-1 rp-kpi">
+            <tbody>
+                {% for label, n in rows %}
+                <tr><td>{{ label }}</td><td class="rp-kpi-value">{{ n }}</td></tr>
+                {% empty %}
+                <tr><td class="rp-hint" colspan="2">本期没有记录</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endfor %}
+
+        {% for g in b.gaps %}
+        <div class="rp-gap">口径：{{ g }}</div>
+        {% endfor %}
+    </div>
+    {% endfor %}
+
+    <div class="rp-block">
+        <div class="rp-block-title">五、数据缺口与可信度说明</div>
+        {% if payload.gaps %}
+        <ul class="rp-gaps mb-0">
+            {% for g in payload.gaps %}<li>{{ g }}</li>{% endfor %}
+        </ul>
+        {% else %}
+        <p class="mb-0">本期未记录到数据缺口。</p>
+        {% endif %}
+    </div>
+
+    <div class="rp-block">
+        <div class="rp-block-title">六、出件与脱敏说明</div>
+        <p class="rp-hint">
+            本报告内容在出件前经过三层闸：数据结构只收数字与自有模板文案 →
+            全部字符串按凭据/令牌/绝对路径模式打码 → 与配置里登记的凭据明文逐值比对，
+            并对管理员设定的禁区字面量硬拦。未通过则拒绝出件，而不是"打个码继续出"。
+        </p>
+        <p class="rp-hint mb-2">
+            本次检查字符串 {{ payload.redaction.checked_strings }} 处，打码 {{ payload.redaction.masked_total }} 处
+            {% if payload.redaction.masked %}（{% for k, v in payload.redaction.masked.items %}{{ k }}×{{ v }}{% if not forloop.last %}、{% endif %}{% endfor %}）{% endif %}，
+            标签超长截断 {{ payload.redaction.labels_truncated }} 处，
+            比对已知凭据 {{ payload.redaction.known_secrets_compared }} 项，
+            禁区词 {{ payload.redaction.ban_words }} 项。闸标记 redacted =
+            {% if meta.redacted %}是{% else %}否（这份不给导出 PDF）{% endif %}。
+        </p>
+        <p class="rp-hint mb-0">
+            本期明细口径：主机 IP{% if payload.config.allow_detail_ips %}呈现{% else %}不呈现{% endif %}、
+            登记人姓名{% if payload.config.allow_applicant_names %}呈现{% else %}不呈现{% endif %}。
+            要收紧口径，在系统管理把 report.ALLOW_DETAIL_IPS / report.ALLOW_APPLICANT_NAMES 置为否后重新生成。
+            TOP 榜里的名称来自库里的自由文本，页面与 PDF 都按纯文本显示，不当标签解析。
+        </p>
+    </div>
+
+    {% else %}
+    <div class="card">
+        <div class="card-body text-muted">
+            这份存档还没有可展示的内容（状态：{{ meta.status_label }}）。
+            页面会自动跟进，定稿后直接刷新出内容；如果它失败了，原因显示在上方的红色提示里。
+        </div>
+    </div>
+    {% endif %}
+
+    <div class="rp-page-stamp">
+        信息系统运维平台 · 运行报表 #{{ snap.pk }} · {{ meta.period_label }} ·
+        生成于 {{ meta.finished_at|default:meta.created_at }} · 指纹 {{ meta.fingerprint|slice:':12'|default:'—' }}
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+{% if ready %}
+<script src="{% static 'firewall/js/echarts.min.js' %}"></script>
+{{ charts|json_script:"rp-charts" }}
+<script>
+    // 图表只吃 rp-charts 这一小块（桶标签 + 数字），文案与数字都由服务端模板渲染。
+    // 全部写入用 textContent，不拼 HTML：TOP 榜的名称来自库里的自由文本。
+    (function () {
+        var blob = {};
+        try { blob = JSON.parse(document.getElementById('rp-charts').textContent); } catch (e) { blob = {}; }
+        var PALETTE = ['#5c7a4e', '#c0504d', '#d8a13c', '#4a6b8a', '#7a5a8a',
+            '#8a8a8a', '#bcae98', '#3f5d52', '#a36433'];
+        var made = [];
+        Object.keys(blob).forEach(function (key) {
+            var box = document.getElementById('rp-chart-' + key);
+            if (!box) { return; }
+            var s = blob[key];
+            if (typeof echarts === 'undefined' || !s.buckets.length) {
+                var p = document.createElement('p');
+                p.className = 'text-muted small mb-0';
+                p.textContent = (s.buckets.length ? '此处原为趋势图：图表组件未加载。' : '本期没有可用的趋势数据。')
+                    + '上面的数字与下面的口径仍是本期结果。';
+                box.appendChild(p);
+                return;
+            }
+            var keys = [];
+            s.buckets.forEach(function (b) {
+                Object.keys(b.values).forEach(function (k) { if (keys.indexOf(k) < 0) { keys.push(k); } });
+            });
+            var order = Object.keys(s.value_labels);
+            keys.sort(function (a, b) {
+                var ia = order.indexOf(a), ib = order.indexOf(b);
+                return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || (a < b ? -1 : 1);
+            });
+            var chart = echarts.init(box);
+            chart.setOption({
+                color: PALETTE,
+                grid: {left: 44, right: 16, top: 34, bottom: 46},
+                tooltip: {trigger: 'axis', axisPointer: {type: 'shadow'}},
+                legend: {type: 'scroll', top: 0, textStyle: {fontSize: 11}},
+                xAxis: {type: 'category', data: s.buckets.map(function (b) { return b.label; }),
+                    axisLabel: {fontSize: 10, interval: 'auto', rotate: s.buckets.length > 12 ? 45 : 0}},
+                yAxis: {type: 'value', name: s.unit || '计数', nameTextStyle: {fontSize: 10}},
+                series: keys.map(function (k) {
+                    return {name: s.value_labels[k] || k, type: 'bar', stack: 'total', barMaxWidth: 26,
+                        data: s.buckets.map(function (b) { return b.values[k] || 0; })};
+                })
+            });
+            made.push(chart);
+        });
+        window.addEventListener('resize', function () {
+            made.forEach(function (c) { c.resize(); });
+        });
+    }());
+</script>
+{% if print_mode %}
+<script>
+    // 打印页：等图表画完再调起打印。ECharts 是异步渲染的，load 之后立刻 print()
+    // 会在纸上留下几块空白——那种空白会被读成"这个模块没数据"。
+    window.addEventListener('load', function () {
+        window.setTimeout(function () { window.print(); }, 400);
+    });
+</script>
+{% endif %}
+{% else %}
+<script>
+    // 未定稿时轮状态；只读元信息列，不取 payload（那是几百 KB，每几秒取一次是纯浪费）
+    (function () {
+        var url = '{% url "rp_status" snap.pk %}';
+        var text = document.getElementById('rp-poll-text');
+        if (!text) { return; }
+        var timer = null;
+        function tick() {
+            fetch(url, {headers: {'X-Requested-With': 'XMLHttpRequest'}, credentials: 'same-origin'})
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    var s = d.snapshot || {};
+                    if (s.status === 'success') {
+                        text.textContent = '已生成完成，正在载入内容…';
+                        window.location.reload();
+                        return;
+                    }
+                    if (s.status === 'failed') {
+                        text.textContent = '生成失败：' + (s.error || '见服务端日志') + '。已停止轮询。';
+                        return;
+                    }
+                    text.textContent = '当前状态：' + (s.status_label || s.status) +
+                        '（排队中/生成中都不需要重复提交，worker 单进程会排队执行）';
+                    timer = window.setTimeout(tick, 4000);
+                })
+                .catch(function () {
+                    text.textContent = '状态查询失败（网络或会话问题）。页面 8 秒后重试；也可以手动刷新。';
+                    timer = window.setTimeout(tick, 8000);
+                });
+        }
+        tick();
+        window.addEventListener('pagehide', function () { if (timer) { window.clearTimeout(timer); } });
+    }());
+</script>
+{% endif %}
+{% endblock %}

@@ -19,6 +19,9 @@ packages/
 .omo/
 .sisyphus/
 .agents/
+# 代码理解类工具在本仓库里生成的知识库/缓存，只对单机有意义
+.qoder/
+.ua/
 
 # Preview files
 _preview.html

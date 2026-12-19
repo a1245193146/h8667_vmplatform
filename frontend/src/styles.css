@@ -1,0 +1,38 @@
+/* 设计基调：延续旧版的浅色玻璃拟态。内网无 CDN，字体走系统栈。 */
+:root {
+  --c-up: #67c23a;
+  --c-down: #f56c6c;
+  --c-unknown: #909399;
+  --c-warn: #e6a23c;
+  --c-text: #1f2d3d;
+  --c-muted: #8a94a6;
+}
+
+html, body, #app { height: 100%; margin: 0; }
+
+body {
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  color: var(--c-text);
+  background:
+    radial-gradient(1200px 500px at 85% -10%, rgba(103, 194, 58, 0.06), transparent 60%),
+    radial-gradient(1000px 460px at -10% 110%, rgba(64, 158, 255, 0.08), transparent 55%),
+    linear-gradient(135deg, #eef3fb 0%, #f7f9fd 45%, #edf6f1 100%);
+  background-attachment: fixed;
+}
+
+.glass-card {
+  background: rgba(255, 255, 255, 0.74);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  border-radius: 14px;
+  box-shadow: 0 4px 18px rgba(31, 45, 61, 0.06);
+  padding: 16px 18px;
+}
+
+.card-title {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0 0 12px;
+}
+
+.muted { color: var(--c-muted); font-size: 12.5px; }

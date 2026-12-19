@@ -2,7 +2,8 @@
 .SYNOPSIS
     创建（或幂等更新）一条 AUTO-ITOPS- 前缀的防火墙规则。
 .DESCRIPTION
-    -RuleJson 为 JSON 字符串，含 rule_name/display_name/direction/action/protocol/
+    -ParamsFile 指向一个 JSON 文件（由 playbook 的 win_copy 写入目标机），内容含
+    rule_name/display_name/direction/action/protocol/
     program/service/local_address/local_port/remote_address/remote_port/profile/enabled。
     rule_name 必须 AUTO-ITOPS- 前缀，否则拒绝（ok:false）。
     同名规则已存在：关键参数一致 -> created=false reason=exists；
@@ -10,20 +11,31 @@
     New-NetFirewallRule 参数映射：-Program/-Service/-RemoteAddress/-RemotePort/
     -LocalPort/-Protocol/-Direction/-Action/-Profile/-Enabled；空值参数不传。
     输出单行 JSON: {"ok":true,"data":{"name":"...","created":true,"reason":"created"}}
-.PARAMETER RuleJson
-    规则定义 JSON 字符串。
+.PARAMETER ParamsFile
+    规则定义 JSON 文件的绝对路径。
 .EXAMPLE
-    powershell -NoProfile -ExecutionPolicy Bypass -File New-FwRule.ps1 -RuleJson '{"rule_name":"AUTO-ITOPS-O-TCP-188-8878-a1b2c3","direction":"Outbound","action":"Allow","protocol":"TCP","remote_address":"10.0.0.188","remote_port":"8878","profile":"Any","enabled":true}'
+    powershell -NoProfile -ExecutionPolicy Bypass -File New-FwRule.ps1 -ParamsFile C:\Windows\Temp\AUTO-ITOPS\deploy_rule_params.json
     => {"ok":true,"data":{"name":"AUTO-ITOPS-O-TCP-188-8878-a1b2c3","created":true,"reason":"created"}}
 .AUTHOR
     AUTO-GENERATED (Agent B - firewall automation module)
 #>
 param(
     [Parameter(Mandatory = $true)]
-    [string]$RuleJson
+    [string]$ParamsFile
 )
 
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
+
+# 规则 JSON 由 Ansible win_copy 写入目标机后从这里读，不经命令行拼接：
+# display_name 由程序路径拼出，一旦含单引号就会逃逸 win_shell 的外层单引号。
+try {
+    $RuleJson = Get-Content -LiteralPath $ParamsFile -Raw -Encoding UTF8
+}
+catch {
+    $err = @{ ok = $false; error = ('ParamsFile 读取失败: ' + [string]$_.Exception.Message) }
+    Write-Output ($err | ConvertTo-Json -Compress -Depth 6)
+    exit 0
+}
 
 function Get-PropValue {
     param([object]$Obj, [string]$Name, [string]$Default = '')

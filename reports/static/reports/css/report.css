@@ -1,0 +1,208 @@
+/* 报表页样式。原则：屏幕上是"能看懂的一屏"，打印时是"能签字的一份文件"。
+   颜色一律取 custom.css 的暖色变量（--vmp-*），这里只做报表特有的排版，
+   不重新定义主题——两套主题会让"网页一套色、纸质另一套色"。 */
+
+.rp-head-note {
+    font-size: .82rem;
+    color: var(--vmp-muted, #6b6b6b);
+}
+
+/* 区间选择：日期框 + 快捷键 + 强制重算，排在一行里，不占半屏 */
+.rp-form-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .75rem;
+    align-items: flex-end;
+}
+
+.rp-form-row .rp-field label {
+    display: block;
+    font-size: .78rem;
+    color: var(--vmp-muted, #6b6b6b);
+    margin-bottom: .15rem;
+}
+
+.rp-quick {
+    display: flex;
+    gap: .35rem;
+}
+
+/* 台账表：得分/等级那两列要紧，居中显示，扫一眼就找到本期好坏 */
+.rp-table td.rp-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.rp-table th.rp-num {
+    text-align: right;
+}
+
+/* 详情页顶部的结论条：这是整页唯一必须读的句子，所以字号与边框都重于其它块 */
+.rp-headline {
+    border-left: 3px solid var(--vmp-accent, #b0894a);
+    background: var(--vmp-surface-soft, #faf7f1);
+    padding: .7rem .9rem;
+    border-radius: 0 var(--vmp-radius, 8px) var(--vmp-radius, 8px) 0;
+}
+
+/* 一个数据块 = 一张 KPI 小表 + 可选图表。块与块之间留白比块内大，
+   读者才能一眼看出"这是一节的结尾"。 */
+.rp-block {
+    border: 1px solid var(--vmp-border, #e5ddcf);
+    border-radius: var(--vmp-radius, 8px);
+    padding: .8rem .9rem;
+    margin-bottom: 1rem;
+    background: var(--vmp-surface, #fff);
+}
+
+.rp-block-title {
+    font-size: 1rem;
+    font-weight: 600;
+    margin-bottom: .35rem;
+}
+
+.rp-block-blind {
+    background: #f7f0ef;
+    border-color: #dcc8c6;
+}
+
+.rp-kpi td {
+    padding: .22rem .5rem;
+    border-bottom: 1px solid var(--vmp-border, #eee6da);
+    font-size: .85rem;
+}
+
+.rp-kpi td.rp-kpi-value {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+/* "不可统计"是本页最有信息量的一个词：它说明的不是 0，是没采到。
+   给它一个中性偏灰的样式，避免被读成"没问题"。 */
+.rp-na {
+    color: var(--vmp-muted, #8a8a8a);
+    font-style: italic;
+}
+
+.rp-hint {
+    font-size: .76rem;
+    color: var(--vmp-muted, #6b6b6b);
+}
+
+.rp-gap {
+    font-size: .78rem;
+    color: #7a5a20;
+}
+
+.rp-chart {
+    width: 100%;
+    height: 260px;
+}
+
+.rp-chart-sm {
+    height: 200px;
+}
+
+/* 数据缺口/可信度一节：这是给读报告的人交代"哪些数不该全信"的，
+   用列表而不是表格——每条长度差很多，表格列宽反而把它压扁了。 */
+.rp-gaps li {
+    margin-bottom: .25rem;
+}
+
+/* 轮询状态条：排队/生成中时页面顶部一直显示，定稿后由 JS 换成结果 */
+.rp-poll {
+    display: none;
+    align-items: center;
+    gap: .5rem;
+}
+
+.rp-poll.is-on {
+    display: flex;
+}
+
+/* 建议表：优先级列窄、依据列小字，让"建议动作"这一列拿到最大宽度 */
+.rp-advice td {
+    vertical-align: top;
+    font-size: .85rem;
+}
+
+.rp-advice .rp-basis {
+    font-size: .76rem;
+    color: var(--vmp-muted, #6b6b6b);
+}
+
+/* 页脚落款：屏幕上不显示，打印时补一行"区间/生成时间/指纹"，
+   纸上那份没有页码工具，靠这一行对上存档编号。 */
+.rp-page-stamp {
+    display: none;
+}
+
+/* ---------------------------------------------------------------- 打印
+   平台有两条出件路：reportlab 的 PDF（要归档、要签字的那份）和浏览器打印
+   （只想快速看一眼）。这条走的是当前页面的同一批数字，所以打印时必须把
+   导航、按钮、轮播这些"屏幕上的东西"全部拿掉——纸上没有能点的按钮。 */
+@media print {
+    .navbar,
+    .footer-warm,
+    main > .container-fluid:first-child .alert,
+    .rp-no-print,
+    #navbarNav {
+        display: none !important;
+    }
+
+    body {
+        background: #fff;
+    }
+
+    main {
+        padding: 0 !important;
+    }
+
+    .container-fluid {
+        padding: 0 !important;
+        max-width: none !important;
+    }
+
+    /* 卡片在屏幕上有阴影，打印时阴影会变成一片灰，抹掉 */
+    .card,
+    .rp-block {
+        box-shadow: none !important;
+        border-color: #ccc !important;
+        break-inside: avoid;
+    }
+
+    .rp-block-title,
+    h1, h2, h3 {
+        break-after: avoid;
+    }
+
+    table {
+        break-inside: auto;
+    }
+
+    tr {
+        break-inside: avoid;
+    }
+
+    thead {
+        display: table-header-group;
+    }
+
+    a[href]::after {
+        content: '';
+    }
+
+    .rp-print-break {
+        break-before: page;
+    }
+
+    .rp-page-stamp {
+        display: block !important;
+        font-size: .72rem;
+        color: #666;
+        border-top: 1px solid #ccc;
+        padding-top: .3rem;
+        margin-top: 1rem;
+    }
+}

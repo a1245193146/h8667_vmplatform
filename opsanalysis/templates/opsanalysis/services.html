@@ -4,7 +4,7 @@
 {% block title %}服务关联登记 - 信息系统运维平台{% endblock %}
 
 {% block content %}
-<div class="py-4 vmp-fade-in">
+<div class="container-fluid py-4 vmp-fade-in">
 
     <div class="vmp-page-head">
         <div>
@@ -44,15 +44,22 @@
 
     <div class="card">
         <div class="vmp-card-head">
-            <span class="vmp-hint">拖表头右缘竖条调列宽，双击复位（本机记忆）</span>
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <span class="vmp-hint">集成来源配色：</span>
+                <span class="vmp-tag vmp-tag-info ops-badge">Nginx 反代</span>
+                <span class="vmp-tag vmp-tag-accent ops-badge">Supervisor 程序</span>
+                <span class="vmp-tag vmp-tag-warn ops-badge">Jenkins 构建</span>
+                <span class="vmp-tag vmp-tag-ok ops-badge">Git 项目</span>
+                <span class="vmp-hint ms-2">拖表头右缘竖条调列宽，双击复位（本机记忆）</span>
+            </div>
             <button class="btn btn-sm btn-outline-secondary" type="button" id="opsResetColWidth">重置列宽</button>
         </div>
         <div class="table-responsive">
         <table class="table table-hover mb-0 align-middle small ops-resizable vmp-table" id="opsServicesTable"
-               style="table-layout:fixed; width:100%; min-width:1420px;">
+               style="table-layout:fixed; width:100%; min-width:1480px;">
             <colgroup>
                 <col data-key="name" style="width:180px">
-                <col data-key="integ" style="width:300px">
+                <col data-key="integ" style="width:360px">
                 <col data-key="alias" style="width:120px">
                 <col data-key="domain" style="width:140px">
                 <col data-key="ip" style="width:130px">
@@ -82,18 +89,21 @@
                     <td class="text-nowrap ops-cell-trunc" title="{{ s.canonical_name }}"><a href="{% url 'ops_service_detail' s.pk %}" class="fw-semibold">{{ s.canonical_name }}</a></td>
                     <td>
                         <div class="d-flex flex-wrap gap-1">
+                            {# 每枚色块前面带上来源名。原来只写值（程序名/job 名/项目名常常同名）， #}
+                            {# 一行里连着四块看着像重复文字，而且只靠颜色区分对色觉障碍和投影场景不友好。 #}
+                            {# 色档仍是调色板里过了 AA/色觉校验的四色：info/accent/warn/ok。 #}
                             {% if s.domains or s.nginx_access_log or s.nginx_error_log %}
-                            <span class="vmp-tag vmp-tag-info text-truncate ops-badge" title="Nginx：{{ s.domains|join:', ' }}{% if s.nginx_access_log %} | access_log {{ s.nginx_access_log }}{% endif %}">Nginx</span>{% endif %}
+                            <span class="vmp-tag vmp-tag-info text-truncate ops-badge" title="Nginx：{{ s.domains|join:', ' }}{% if s.nginx_access_log %} | access_log {{ s.nginx_access_log }}{% endif %}">{% if s.domains %}<span class="ops-src">Nginx</span>{{ s.domains|first }}{% else %}Nginx{% endif %}</span>{% endif %}
                             {% if s.supervisor_program %}
                             {% if s.supervisor_log_url %}
-                            <a class="vmp-tag vmp-tag-accent text-truncate text-decoration-none ops-badge" href="{{ s.supervisor_log_url }}" target="_blank" rel="noopener" title="Supervisor 程序：{{ s.supervisor_program }}（{{ s.server_ips|first }}:9999 logtail{% if s.server_ips|length > 1 %}，另 {{ s.server_ips|length|add:"-1" }} 台见详情页{% endif %}）">{{ s.supervisor_program }}</a>
+                            <a class="vmp-tag vmp-tag-accent text-truncate text-decoration-none ops-badge" href="{{ s.supervisor_log_url }}" target="_blank" rel="noopener" title="Supervisor 程序：{{ s.supervisor_program }}（{{ s.server_ips|first }}:9999 logtail{% if s.server_ips|length > 1 %}，另 {{ s.server_ips|length|add:"-1" }} 台见详情页{% endif %}）"><span class="ops-src">Supervisor</span>{{ s.supervisor_program }}</a>
                             {% else %}
-                            <span class="vmp-tag vmp-tag-accent text-truncate ops-badge" title="Supervisor 程序：{{ s.supervisor_program }}（未登记部署IP，无法拼 logtail 地址）">{{ s.supervisor_program }}</span>
+                            <span class="vmp-tag vmp-tag-accent text-truncate ops-badge" title="Supervisor 程序：{{ s.supervisor_program }}（未登记部署IP，无法拼 logtail 地址）"><span class="ops-src">Supervisor</span>{{ s.supervisor_program }}</span>
                             {% endif %}{% endif %}
                             {% if s.jenkins_job %}
-                            <span class="vmp-tag vmp-tag-warn text-truncate ops-badge" title="Jenkins job：{{ s.jenkins_job }}">{{ s.jenkins_job }}</span>{% endif %}
+                            <span class="vmp-tag vmp-tag-warn text-truncate ops-badge" title="Jenkins job：{{ s.jenkins_job }}"><span class="ops-src">Jenkins</span>{{ s.jenkins_job }}</span>{% endif %}
                             {% if s.git_project %}
-                            <span class="vmp-tag vmp-tag-ok text-truncate ops-badge" title="Git：{{ s.git_project }}">{{ s.git_project }}</span>{% endif %}
+                            <span class="vmp-tag vmp-tag-ok text-truncate ops-badge" title="Git：{{ s.git_project }}"><span class="ops-src">Git</span>{{ s.git_project }}</span>{% endif %}
                             {% if not s.integration_sources %}<span class="text-muted">-</span>{% endif %}
                         </div>
                     </td>
@@ -141,6 +151,11 @@
     .ops-resizable td.ops-cell-trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
     .ops-resizable th{position:relative;}
     .ops-badge{max-width:100%;font-size:.72rem;padding:.25em .5em;}
+    /* 集成来源色块中的来源名：用间隔点与值分开。
+       不改透明度、不换颜色——这四档标签文字色是过了 AA 对比度的，
+       一降透明度就把对比度拉回不达标，色觉障碍用户也更难分辨。 */
+    .ops-badge .ops-src{font-weight:700;}
+    .ops-badge .ops-src::after{content:"·";font-weight:700;padding:0 .35em 0 .15em;}
     /* 表头右边缘拖拽手柄：常显一条竖线，鼠标悬停/拖动时高亮加粗，看得见才好拖。
        配色一律走主题令牌——这里原来写死了 Bootstrap 的 #0d6efd/rgba(13,110,253)，
        那个冷蓝压在暖纸色背景上像外来物，而且改主题色时它不会跟着变。
@@ -169,7 +184,9 @@
 (function () {
     var table = document.getElementById('opsServicesTable');
     if (!table) return;
-    var STORE_KEY = 'opsServicesColWidths';
+    // 键名带版本：这一版把「集成来源」列加宽并在色块里加了来源名，
+    // 沿用旧记忆会让老浏览器把列宽钉在旧的窄值上，改动看起来"没生效"。
+    var STORE_KEY = 'opsServicesColWidths.v2';
     var cols = Array.prototype.slice.call(table.querySelectorAll('colgroup col'));
     var ths = Array.prototype.slice.call(table.querySelectorAll('thead th'));
 

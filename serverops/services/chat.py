@@ -121,3 +121,41 @@ def ask(question, os_type='', host='', history=None, timeout=None):
                          '请确认 LLM_MAX_TOKENS 为 0（不带上限）后重试。'}
     return {'ok': True, 'text': text, 'model': res.get('model', ''),
             'latency_ms': res.get('latency_ms', 0), 'error': ''}
+
+
+def ask_stream(question, os_type='', host='', history=None, timeout=None):
+    """流式问一次。事件协议与 llm.chat_stream 一致，最后一条固定是 done。
+
+    done 的字段口径与 ask() 完全相同（ok/text/error/model/latency_ms），
+    调用方（Celery 流式任务）落库时不需要关心这是不是流式调用。
+    """
+    if not llm.enabled():
+        yield {'type': 'done', 'ok': False, 'text': '', 'model': '',
+               'latency_ms': 0,
+               'error': '大模型未启用：%s' % (llm.disabled_reason() or '未知原因')}
+        return
+    if not (question or '').strip():
+        yield {'type': 'done', 'ok': False, 'text': '', 'model': '',
+               'latency_ms': 0, 'error': '问题为空'}
+        return
+
+    msgs = build_messages(question, os_type=os_type, host=host, history=history)
+    final = None
+    for ev in llm.chat_stream(msgs, timeout=timeout):
+        if ev.get('type') == 'done':
+            final = ev
+            break
+        yield ev
+    if final is None:
+        final = {'ok': False, 'text': '', 'model': '', 'latency_ms': 0,
+                 'error': '模型通道未返回结束事件'}
+
+    text = (final.get('text') or '').strip()
+    if final.get('ok') and not text:
+        # 与 ask() 同一条防线：ok=True 但正文为空不允许当成成功落库
+        final = dict(final, ok=False,
+                     error='模型返回了空内容（HTTP 成功但正文为空）。'
+                           '请确认 LLM_MAX_TOKENS 为 0（不带上限）后重试。')
+    yield {'type': 'done', 'ok': bool(final.get('ok')), 'text': text,
+           'model': final.get('model', ''), 'latency_ms': final.get('latency_ms', 0),
+           'error': final.get('error') or ''}

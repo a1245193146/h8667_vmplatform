@@ -269,6 +269,123 @@ def chat(messages, max_tokens=None, timeout=None):
             'reasoning_chars': len(reasoning)}
 
 
+def chat_stream(messages, timeout=None):
+    """流式调用 /chat/completions（stream=true），问答打字机体验的底座。
+
+    生成器协议（与 chat() 同一条降级纪律：任何失败都不抛异常，走 done 事件）：
+      yield {'type': 'delta', 'text': 增量正文}
+      yield {'type': 'think', 'chars': 思维链累计字数}   # 只报进度不报内容
+      yield {'type': 'done', 'ok': bool, 'text': 全文, 'error': '', 'model': ...,
+            'latency_ms': int, 'finish_reason': str, 'reasoning_chars': int}
+
+    思考型模型先流式吐 reasoning_content 再吐 content：把思维链进度推出去，
+    首字前的十几秒界面就有事可示（"思考中 · 已想 N 字"），连接也不干等。
+    思维链内容本身不外发——那是过程不是结论，外发只会诱导读者把它当答案。
+    """
+    cfg = config()
+    url = cfg['BASE_URL']
+    if not url.startswith(('http://', 'https://')):
+        yield {'type': 'done', 'ok': False, 'text': '', 'error': '模型接口地址未配置或非法',
+               'model': cfg['MODEL'], 'latency_ms': 0, 'finish_reason': '', 'reasoning_chars': 0}
+        return
+
+    payload = {
+        'model': cfg['MODEL'],
+        'messages': messages,
+        'temperature': cfg['TEMPERATURE'],
+        'stream': True,
+    }
+    mt = int(cfg['MAX_TOKENS'])
+    if mt > 0:
+        payload['max_tokens'] = mt
+    if cfg['DISABLE_THINKING']:
+        payload['chat_template_kwargs'] = {'enable_thinking': False}
+    body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    req = urllib.request.Request(url, data=body, method='POST')
+    req.add_header('Content-Type', 'application/json; charset=utf-8')
+    req.add_header('Accept', 'text/event-stream')
+    if cfg['API_KEY']:
+        req.add_header('Authorization', 'Bearer %s' % cfg['API_KEY'])
+
+    t0 = time.time()
+
+    def _done(ok, text='', error='', finish='', reasoning=0, model=None):
+        return {'type': 'done', 'ok': ok, 'text': text, 'error': error,
+                'model': model or cfg['MODEL'], 'latency_ms': int((time.time() - t0) * 1000),
+                'finish_reason': finish, 'reasoning_chars': reasoning}
+
+    text_parts = []
+    reasoning_chars = 0
+    finish = ''
+    model_name = ''
+    try:
+        resp = urllib.request.urlopen(req, timeout=int(timeout or cfg['TIMEOUT']))
+    except urllib.error.HTTPError as e:
+        detail = ''
+        try:
+            detail = e.read().decode('utf-8', 'replace')[:300]
+        except Exception:
+            pass
+        yield _done(False, error='HTTP %s %s%s' % (e.code, e.reason, ('：' + detail) if detail else ''))
+        return
+    except Exception as e:
+        yield _done(False, error='无法连接模型服务 %s：%s' % (url, getattr(e, 'reason', e)))
+        return
+
+    try:
+        with resp:
+            for raw_line in resp:
+                line = raw_line.decode('utf-8', 'replace').strip()
+                if not line or line.startswith(':'):
+                    continue
+                if not line.startswith('data:'):
+                    continue
+                data = line[5:].strip()
+                if data == '[DONE]':
+                    break
+                try:
+                    obj = json.loads(data)
+                except ValueError:
+                    continue
+                model_name = obj.get('model') or model_name
+                choices = obj.get('choices') or []
+                if not choices or not isinstance(choices[0], dict):
+                    continue
+                ch = choices[0]
+                finish = ch.get('finish_reason') or finish
+                delta = ch.get('delta') or {}
+                r_inc = delta.get('reasoning_content') or ''
+                if r_inc:
+                    reasoning_chars += len(r_inc)
+                    yield {'type': 'think', 'chars': reasoning_chars}
+                inc = delta.get('content') or ''
+                if inc:
+                    text_parts.append(inc)
+                    yield {'type': 'delta', 'text': inc}
+    except socket.timeout:
+        if text_parts:
+            pass  # 已有部分正文：按截断成功处理，下面统一收尾
+        else:
+            yield _done(False, error='请求超时（%ss）：模型服务无响应或负载较高'
+                       % (timeout or cfg['TIMEOUT']))
+            return
+    except Exception as e:
+        if not text_parts:
+            yield _done(False, error='%s: %s' % (type(e).__name__, e))
+            return
+        logger.warning('chat_stream 中途异常（保留已收到的 %d 字正文）', len(''.join(text_parts)))
+
+    text = ''.join(text_parts).strip()
+    if not text:
+        hint = '模型未返回内容'
+        if reasoning_chars:
+            hint = ('模型只返回了思考过程（reasoning_content %d 字），正式回答为空。'
+                    '请保持 MAX_TOKENS 为 0（不发上限）或开启 DISABLE_THINKING' % reasoning_chars)
+        yield _done(False, error=hint, finish=finish, reasoning=reasoning_chars, model=model_name)
+        return
+    yield _done(True, text=text, finish=finish, reasoning=reasoning_chars, model=model_name)
+
+
 def ping(timeout=60):
     """连通性测试：发一句极短提示，验证地址/模型名/网络是否可用。
 
@@ -402,8 +519,15 @@ def _tl_line(e):
     if not isinstance(e, dict):
         return ''
     ts = str(e.get('ts') or '')[:19].replace('T', ' ')
-    return '- %s %s｜%s｜%s' % (ts or '(无时刻)', e.get('source') or '',
-                               e.get('event_type') or '', e.get('summary') or '')
+    # 重复观测在 build_timeline 里已并成一条，这里必须把次数说出来，
+    # 否则模型会把"一条"误当成"只发生过一次"。
+    ev = e.get('evidence') or {}
+    rep = ''
+    if isinstance(ev, dict) and ev.get('repeat'):
+        rep = '｜同类观测重复 %s 次（%s ~ %s，已合并成一条）' % (
+            ev['repeat'], ev.get('first_text') or '?', ev.get('last_text') or '?')
+    return '- %s %s｜%s｜%s%s' % (ts or '(无时刻)', e.get('source') or '',
+                                 e.get('event_type') or '', e.get('summary') or '', rep)
 
 
 def _sections_troubleshoot(a):

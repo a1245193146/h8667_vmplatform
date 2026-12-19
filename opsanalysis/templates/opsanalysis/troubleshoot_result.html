@@ -57,27 +57,41 @@
     </div>
     {% endif %}
 
+    {# 布局：左边是"已确认事实"（观测最多的一栏），右边上半屏放"大模型辅助分析"， #}
+    {# 下面接"时间关联"。原来模型面板压在整个页面最底下，而右侧只有时间关联 #}
+    {# 一两条，屏幕右半整片空白——排查时最想先看的意见反倒要滚到页尾才看到。 #}
     <div class="row g-3">
         <!-- 已确认事实 -->
-        <div class="col-md-6">
-            <div class="card h-100 border-success-subtle">
+        <div class="col-lg-7">
+            <div class="card border-success-subtle">
                 <div class="vmp-card-head is-ok">
                     <h2>已确认事实（直接观测）</h2>
-                    <span class="vmp-hint">只放采集到的原始观测</span>
+                    <span class="vmp-hint">只放采集到的原始观测；完全相同的观测并成一条并标注重复次数</span>
                 </div>
                 <ul class="list-group list-group-flush small">
                     {% for e in analysis.facts %}
                     <li class="list-group-item">
-                        <div style="white-space:pre-wrap;"><span class="vmp-tag vmp-tag-mute">{{ e.source }}</span> {{ e.summary }}</div>
+                        <div style="white-space:pre-wrap;"><span class="vmp-tag vmp-tag-mute">{{ e.source }}</span> {{ e.summary }}
+                            {% if e.evidence.repeat %}
+                            <span class="vmp-tag vmp-tag-info"
+                                  title="同样的观测合并成一条显示：重复次数与首末时刻都在，采集明细里逐条未删">
+                                共 {{ e.evidence.repeat }} 条相同</span>
+                            {% endif %}
+                        </div>
+                        {% if e.evidence.repeat %}
+                        <div class="text-muted" style="font-size:.75rem;">
+                            重复时段：{{ e.evidence.first_text }} ~ {{ e.evidence.last_text }}</div>
+                        {% endif %}
                         {% if e.ts %}<div class="text-muted" style="font-size:.75rem;">{{ e.ts|date:"Y-m-d H:i:s" }}</div>{% endif %}
                     </li>
                     {% empty %}<li class="list-group-item text-muted">未采集到明确事实信号。</li>{% endfor %}
                 </ul>
             </div>
         </div>
-        <!-- 时间关联 -->
-        <div class="col-md-6">
-            <div class="card h-100 border-info-subtle">
+        <!-- 右栏：大模型辅助分析（最上） + 时间关联 -->
+        <div class="col-lg-5">
+            {% include "opsanalysis/_llm_panel.html" with llm_inline=1 %}
+            <div class="card mt-3 border-info-subtle">
                 <div class="vmp-card-head is-info">
                     <h2>时间关联（仅时间接近，非因果）</h2>
                     <span class="vmp-hint">同时发生 ≠ 因此发生</span>
@@ -89,6 +103,9 @@
                 </ul>
             </div>
         </div>
+    </div>
+
+    <div class="row g-3 mt-1">
         <!-- 推测原因 -->
         <div class="col-md-6">
             <div class="card h-100 border-warning-subtle">
@@ -123,7 +140,7 @@
     <div class="card mt-3">
         <div class="vmp-card-head">
             <h2>统一时间线</h2>
-            <span class="vmp-hint">按时间排序，每条都标注证据类型</span>
+            <span class="vmp-hint">按时间排序，每条都标注证据类型；完全相同的观测合并显示并标注次数</span>
         </div>
         <div class="card-body">
             <ul class="list-unstyled small mb-0">
@@ -131,7 +148,10 @@
                 <li class="mb-2 d-flex gap-2">
                     <span class="text-muted text-nowrap" style="min-width:130px;">{{ e.ts|date:"m-d H:i:s"|default:"—" }}</span>
                     <span class="vmp-tag {% if e.kind == 'fact' %}vmp-tag-ok{% elif e.kind == 'correlation' %}vmp-tag-info{% elif e.kind == 'inference' %}vmp-tag-warn{% else %}vmp-tag-accent{% endif %}">{{ e.get_kind_display }}</span>
-                    <span style="white-space:pre-wrap;"><span class="text-muted">[{{ e.source }}]</span> {{ e.summary }}</span>
+                    <span style="white-space:pre-wrap;"><span class="text-muted">[{{ e.source }}]</span> {{ e.summary }}
+                        {% if e.evidence.repeat %}<span class="vmp-tag vmp-tag-info"
+                              title="同样的观测合并成一条显示：重复次数与首末时刻都在，采集明细里逐条未删">共 {{ e.evidence.repeat }} 条相同</span>
+                        <span class="text-muted">{{ e.evidence.first_text }} ~ {{ e.evidence.last_text }}</span>{% endif %}</span>
                 </li>
                 {% empty %}<li class="text-muted">无时间线事件。</li>{% endfor %}
             </ul>
@@ -292,8 +312,7 @@
             {% endif %}
         </div>
     </div>
-
-    {% include "opsanalysis/_llm_panel.html" %}
+    {# 大模型辅助分析面板已挪到右栏顶部（见上面的 row），这里不再重复引入 #}
     {% endif %}
 </div>
 {% endblock %}

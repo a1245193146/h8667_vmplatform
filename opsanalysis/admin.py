@@ -7,10 +7,11 @@ from .models import (AnalysisResult, AnalysisTask, ServiceRegistry,
 @admin.register(ServiceRegistry)
 class ServiceRegistryAdmin(admin.ModelAdmin):
     list_display = ('canonical_name', 'os_type', 'port', 'supervisor_program',
-                    'jenkins_job', 'status', 'source', 'updated_at')
+                    'supervisor_group', 'jenkins_job', 'status', 'source',
+                    'updated_at')
     list_filter = ('status', 'source', 'os_type')
     search_fields = ('canonical_name', 'jenkins_job', 'git_project',
-                     'supervisor_program')
+                     'supervisor_program', 'supervisor_group')
 
 
 @admin.register(AnalysisTask)

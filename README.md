@@ -1,5 +1,9 @@
 # h8667_vmplatform — 内网虚拟化运维平台
 
+> **2026-10-24 起全站已切换为新版前端(Vue 3 SPA,入口 `/app/`)。**
+> 旧模板页面全部 302 跳转到新界面对应模块;架构与迁移记录见 [REBUILD.md](REBUILD.md)。
+> 仍由旧视图服务的:`/admin/`、`/logout/`、报表 PDF/打印页(与新前端数字同源)。
+
 ## 项目简介
 
 面向内网环境的虚拟化运维自助平台。用户通过 Web 界面提交虚拟机磁盘扩容、
@@ -63,9 +67,14 @@ python manage.py migrate
 # 3. 启动 Web 服务
 python manage.py runserver 0.0.0.0:8000
 
-# 4. 启动 Celery worker（异步执行扩容等任务）
-celery -A h8667_vmplatform worker -l info
+# 4. 启动 Celery worker（两个都要起：重执行 + 问答各一条队列，互不阻塞）
+celery -A h8667_vmplatform worker -P solo -Q vmp -l info
+celery -A h8667_vmplatform worker -P solo -Q vmp_fast -l info
 ```
+
+> 问答（serverops.chat_reply）路由在 `vmp_fast` 队列：批量下发单次最长 30 分钟，
+> 与问答共队列时会把它压住，前端只能刷新等答案。第二个 worker 只消费问答，
+> 没起它问答任务会永远排队（MANUAL §8 FAQ 有排查方法）。
 
 ### 从旧版本升级（生产库已存在的情况）
 

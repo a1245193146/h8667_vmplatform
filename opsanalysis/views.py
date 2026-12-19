@@ -1,7 +1,8 @@
 """运维分析模块视图。
 
 红线：
-- 全部视图 @sso_required；触发采集/维护关联登记 → ops_admin_required（仅管理员）；
+- 全部视图 @sso_required；模块全程只读，触发采集/分析/登记维护对所有登录用户开放
+  （方便大家自助排查），仅删除关联登记（service_delete，影响看板/报表口径）保留管理员；
 - 第一阶段一切只读，"模拟操作"只产出分析结论，绝不触发关机/重启等危险动作；
 - 页面请求读库展示，耗时采集经 Celery 异步派发，提交后提示"分析中，稍后刷新"。
 """
@@ -101,10 +102,9 @@ def impact_form(request):
 
 
 @sso_required
-@ops_admin_required
 @require_POST
 def impact_run(request):
-    """创建影响分析任务并异步派发采集；仅管理员可触发（会向目标机下发只读采集）。"""
+    """创建影响分析任务并异步派发采集（会向目标机下发只读采集，不改动目标机）。"""
     ip = (request.POST.get('ip') or '').strip()
     op_type = request.POST.get('op_type') or 'shutdown'
     os_type = request.POST.get('os_type') or ''
@@ -217,6 +217,7 @@ def services(request):
         qs = qs.filter(
             Q(canonical_name__icontains=q) | Q(jenkins_job__icontains=q) |
             Q(supervisor_program__icontains=q) | Q(git_project__icontains=q) |
+            Q(supervisor_group__icontains=q) |
             Q(aliases__icontains=q) | Q(domains__icontains=q) |
             Q(server_ips__icontains=q)
         )
@@ -254,7 +255,6 @@ def service_detail(request, pk):
 
 
 @sso_required
-@ops_admin_required
 @require_POST
 def service_update(request, pk):
     """保存人工维护的关联登记（统一名/别名/域名/IP/端口/日志路径/备注/状态）。"""
@@ -293,7 +293,6 @@ def service_update(request, pk):
 
 
 @sso_required
-@ops_admin_required
 @require_POST
 def service_confirm(request, pk):
     """把候选关联标记为已确认（人工背书）。"""
@@ -311,7 +310,11 @@ def service_confirm(request, pk):
 @ops_admin_required
 @require_POST
 def service_delete(request, pk):
-    """删除一条（多为误报的候选）关联登记。"""
+    """删除一条（多为误报的候选）关联登记。
+
+    刻意保留管理员限制：登记是共享数据，链路看板的 confirmed 探测目标、报表的
+    服务口径都从这张表推导——删错一条会让看板少探活、报表少统计，恢复只能重跑
+    自动发现再人工确认。误报候选请联系管理员处理。"""
     svc = get_object_or_404(ServiceRegistry, pk=pk)
     name = svc.canonical_name
     svc.delete()
@@ -320,7 +323,6 @@ def service_delete(request, pk):
 
 
 @sso_required
-@ops_admin_required
 @require_POST
 def discover_run(request):
     """手动触发一次只读自动发现（异步）。完成后刷新列表查看新增/更新的候选。"""
@@ -348,7 +350,6 @@ def troubleshoot_form(request):
 
 
 @sso_required
-@ops_admin_required
 @require_POST
 def troubleshoot_run(request):
     """创建排查任务并异步派发（只读采集多源信号）。"""
@@ -408,7 +409,6 @@ def api_troubleshoot_result(request, task_id):
 # ---------------------------------------------------------------- 大模型辅助分析
 
 @sso_required
-@ops_admin_required
 @require_POST
 def llm_run(request, task_id):
     """手动触发一次大模型辅助分析（异步）。
@@ -491,14 +491,13 @@ def llm_record_detail(request, pk):
 
 
 @sso_required
-@ops_admin_required
 @require_POST
 def llm_ping(request):
     """测试模型连通性（同步）。
 
-    管理员手动点按钮才调用。超时 60s：请求体不带 max_tokens（带了会让思考型模型
-    回空内容），35B 模型首答可能十几秒，10s 会把"其实是通的"误报成超时。
-    最坏情况占住一个 web worker 60 秒，仅此一个管理员按钮，可接受。"""
+    超时 60s：请求体不带 max_tokens（带了会让思考型模型回空内容），35B 模型
+    首答可能十几秒，10s 会把"其实是通的"误报成超时。最坏情况占住一个 web
+    worker 60 秒，就这一个同步按钮，可接受。"""
     r = llm_svc.ping(timeout=60)
     return JsonResponse({
         'ok': bool(r.get('ok')),

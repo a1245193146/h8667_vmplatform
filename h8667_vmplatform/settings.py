@@ -19,13 +19,32 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # import hpjx.hpjx_sso
 
 # 生产环境请通过环境变量覆盖
-CELERY_BROKER_URL = os.environ.get('VMP_CELERY_BROKER_URL', 'redis://@x.x.20.143:6379/0')
+CELERY_BROKER_URL = os.environ.get('VMP_CELERY_BROKER_URL', 'redis://@10.2.20.143:6379/0')
 # 生产环境请通过环境变量覆盖
-CELERY_RESULT_BACKEND = os.environ.get('VMP_CELERY_RESULT_BACKEND', 'redis://@x.x.20.143:6379/1')
+CELERY_RESULT_BACKEND = os.environ.get('VMP_CELERY_RESULT_BACKEND', 'redis://@10.2.20.143:6379/1')
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = 'Asia/Shanghai'
+# 专属队列名：这台 Redis 上不止我们一个项目，别人（apps.scanning 那套）用的也是
+# Celery 的默认队列 'celery'。共用一个队列的后果是两边互相抢消息——
+# 抢到不认识的就打 "Received unregistered task" 然后**丢弃**，
+# 于是对方的扫描任务被我们吃掉，我们的探活/报表任务被对方吃掉（点了没反应）。
+# 队列名一分开，两边就再也碰不到对方的消息。worker 侧建议同时显式 -Q vmp。
+CELERY_TASK_DEFAULT_QUEUE = os.environ.get('VMP_CELERY_QUEUE', 'vmp')
+
+# 问答走独立的 vmp_fast 队列，由第二个轻量 solo worker 消费。
+# 为什么必须分开：worker 是 -P solo 单进程，批量下发单次最长 30 分钟，
+# 报表聚合/防火墙采集也动辄几分钟——问答和它们挤在 vmp 一条队列里时，
+# 回答只是在队头等，前端轮询再勤也等不到落库，运维只能刷新页面碰运气。
+# 拆成两个 solo 进程后各串行各的：批量任务再久，问答仍在 10~60 秒内返回。
+# 部署侧必须同时起两个 worker（-Q vmp 与 -Q vmp_fast 各一个），
+# 忘起 vmp_fast worker 的话问答任务会永远停在队列里，见 MANUAL §8 FAQ。
+CELERY_TASK_ROUTES = {
+    'serverops.chat_reply': {'queue': 'vmp_fast'},
+    # 流式问答（阶段二）：同一通道、同一落库口径，只是增量推 Redis 供 SSE 转发
+    'serverops.chat_reply_stream': {'queue': 'vmp_fast'},
+}
 
 # Celery Beat 定时调度（防火墙模块：定时采集 + 数据库存储 + 页面查库）
 from celery.schedules import crontab  # noqa: E402
@@ -84,6 +103,22 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'sysmanage.tasks.purge_execlog_task',
         'schedule': crontab(hour=1, minute=30),
     },
+    # 链路看板：批量探活。这里的 */5 只是"最快节奏"，真实节奏由
+    # SYS_PROBE_INTERVAL_MIN 在任务内部再卡一道闸（见 linkboard/tasks/probe.py）。
+    # 为什么不让 beat 直接读那个配置：crontab 在 settings 导入期就求值了，
+    # 而数据库覆盖值要等 sysmanage.apps.ready() 之后才有——写进 schedule 会
+    # 变成"改了不生效但界面装作能改"，比不接这个配置更坏。
+    # 结论：SYS_PROBE_INTERVAL_MIN 只能放慢、不能加快；要快于 5 分钟必须改这里并重启 beat。
+    'lb-probe-round': {
+        'task': 'linkboard.tasks.probe.probe_round_task',
+        'schedule': crontab(minute='*/5'),
+    },
+    # 链路看板：清理逐目标明细。轮次聚合数(ProbeRun)不清，长区间曲线才不断档。
+    # 用 02:10 而不是 02:00：避开同一分钟里已有的 fw-sync-inventory。
+    'lb-purge-results': {
+        'task': 'linkboard.tasks.probe.purge_probe_results_task',
+        'schedule': crontab(hour=2, minute=10),
+    },
 }
 
 # 防火墙模块：内网网段前缀（用于外部IP判定），可按企业实际补充
@@ -121,9 +156,13 @@ OPS_DISCOVERY_CONFIG = {
     # Nginx 服务器与其主配置（domain 模块已知反代/WebUI 在 192.168.2.250）
     'NGINX_HOST': os.environ.get('VMP_OPS_NGINX_HOST', '192.168.2.250'),
     'NGINX_CONF': os.environ.get('VMP_OPS_NGINX_CONF', '/usr/lib/nginx/conf/nginx.conf'),
+    # 登记页 Nginx 徽章跳转；留空时使用第一个对外域名，无域名时退回本机 WebUI。
+    'NGINX_WEB_URL': os.environ.get('VMP_OPS_NGINX_WEB_URL', ''),
     # Jenkins 服务器与其 jobs 目录（未配置 JENKINS_HOST 则跳过 Jenkins 发现源）
-    'JENKINS_HOST': os.environ.get('VMP_OPS_JENKINS_HOST', ''),
+    'JENKINS_HOST': os.environ.get('VMP_OPS_JENKINS_HOST', '192.168.2.170'),
     'JENKINS_JOBS_DIR': os.environ.get('VMP_OPS_JENKINS_JOBS_DIR', '/var/lib/jenkins/jobs'),
+    # Jenkins Web 地址；留空时按 JENKINS_HOST:8080 拼 job 链接。
+    'JENKINS_WEB_URL': os.environ.get('VMP_OPS_JENKINS_WEB_URL', ''),
     # 服务故障排查(P5)：DNS 探测机（留空则回退用 NGINX_HOST 作为探测机）
     'PROBE_HOST': os.environ.get('VMP_OPS_PROBE_HOST', ''),
     # 内网 DNS 服务器（逗号分隔），排查时逐台解析核对；脚本内亦有同等默认值
@@ -149,8 +188,8 @@ OPS_DISCOVERY_CONFIG = {
     'SUPERVISOR_WEB_PORT': int(os.environ.get('VMP_OPS_SUPERVISOR_PORT', '9999')),
     # 服务端抓取 logtail 用的面板账号。隔离内网、允许硬编码；也可用环境变量覆盖。
     # ↓↓↓ 把面板用户名/密码填到下面两个默认值里（或设 VMP_OPS_SUPERVISOR_USER/PASS）↓↓↓
-    'SUPERVISOR_WEB_USER': os.environ.get('VMP_OPS_SUPERVISOR_USER', ''),
-    'SUPERVISOR_WEB_PASS': os.environ.get('VMP_OPS_SUPERVISOR_PASS', ''),
+    'SUPERVISOR_WEB_USER': os.environ.get('VMP_OPS_SUPERVISOR_USER', 'root'),
+    'SUPERVISOR_WEB_PASS': os.environ.get('VMP_OPS_SUPERVISOR_PASS', 'supervisor'),
     # 影响分析/故障排查顺带采集"近 N 日操作系统日志"（重启/服务失败/OOM/sudo/补丁等，只读）。
     # Windows 与 Linux 采集器输出结构一致(data.os_logs)，上层分析无需区分 OS。
     'OS_LOG_DAYS': int(os.environ.get('VMP_OPS_OS_LOG_DAYS', '1')),
@@ -204,6 +243,57 @@ SYS_EXECLOG_PROBE_KEEP_DAYS = int(os.environ.get('VMP_SYS_EXECLOG_PROBE_DAYS', '
 # 首页拓扑大屏的主动探活周期（分钟）
 SYS_PROBE_INTERVAL_MIN = int(os.environ.get('VMP_SYS_PROBE_INTERVAL_MIN', '5'))
 
+# ===== 链路看板：批量探活的执行预算 =====
+# 一轮 = 平台到 Ansible 控制机的**一条** SSH 连接 + **一个** bash 脚本，
+# 脚本内部用 /dev/tcp 并行探测多个 ip:port。下面每个数都会直接换算成
+# Celery -P solo 被占用的秒数，调大前请先看 ProbeRun.duration_ms 的实测值。
+LINKBOARD_CONFIG = {
+    # 单轮目标总数上限。存在唯一一个理由：worker 是单进程串行，
+    # 一轮耗时 ≈ ceil(N / BATCH_SIZE) × (PER_CONNECT_TIMEOUT + 约 0.2s 建连开销)。
+    # 默认 256 / 64 = 4 批 ≈ 9 秒。调到几千会把采集和规则下发全部堵在后面。
+    'MAX_TARGETS': int(os.environ.get('VMP_LB_MAX_TARGETS', '256')),
+    # 一批并行开多少个 TCP 连接（脚本里 & 然后 wait）。
+    'BATCH_SIZE': int(os.environ.get('VMP_LB_BATCH_SIZE', '64')),
+    # 单个目标的 TCP 连接超时（秒）。被中间防火墙静默丢包（黑洞过滤）的
+    # 目标不会立刻拒绝，只能靠这个超时把它判成离线，否则会拖垮整批。
+    'PER_CONNECT_TIMEOUT': int(os.environ.get('VMP_LB_PER_TIMEOUT', '2')),
+    # 整轮 SSH 读超时（秒），必须明显大于上一组算出来的最坏总耗时。
+    # 平台跑在 Windows（见 MANUAL.md:42 的 whl 说明），那里没有 SIGALRM，
+    # Celery 的 time_limit 不可靠，超时只能依赖 paramiko 的读超时。
+    'SSH_TIMEOUT': int(os.environ.get('VMP_LB_SSH_TIMEOUT', '90')),
+    # 新鲜度熔断倍数：最近一轮晚于 STALE_FACTOR × 周期还没来，整板降级为"未知"。
+    # 这是"未知绝不能显示成正常"的最后一道闸——宁可一片灰，不给一片假绿。
+    'STALE_FACTOR': int(os.environ.get('VMP_LB_STALE_FACTOR', '3')),
+    # 逐目标明细保留天数。ProbeRun 的聚合数不受影响，所以季度曲线不会断档。
+    # 不要压到 3 天以下：那会让"连续离线 N 轮"这种判据算不出来。
+    'RESULT_KEEP_DAYS': int(os.environ.get('VMP_LB_RESULT_KEEP_DAYS', '14')),
+    # 看板上"可用率"这一栏的统计窗口（小时）。它只是屏上那一个数字的口径，
+    # 与报表的区间无关（报表按用户选的起止时间算）。默认 24 小时=一整天，
+    # 因为看板是"现在怎么样"，超过一天的波动应该去报表里看。
+    'AVAIL_WINDOW_HOURS': int(os.environ.get('VMP_LB_AVAIL_WINDOW_HOURS', '24')),
+}
+
+# ===== 报表管理 =====
+REPORT_CONFIG = {
+    # 中文字体文件的绝对路径。留空则自动在 C:\\Windows\\Fonts 下找宋体/黑体/雅黑；
+    # 全都找不到时回退 reportlab 内置的 STSong-Light —— 它是**只写字体引用、
+    # 不嵌字体文件**的 CID 字体，阅读者机器上没装中文字体就会显示成方块。
+    # 回退发生时报表页与 PDF 都会显式警告这一点，而不是悄悄出一份可能乱码的报告。
+    'FONT_PATH': os.environ.get('VMP_RPT_FONT_PATH', ''),
+    # TOP 榜取前几项。
+    'TOP_N': int(os.environ.get('VMP_RPT_TOP_N', '8')),
+    # 统计区间上限（天）。跨好几年聚合会把单进程 worker 钉住，硬顶住。
+    'MAX_DAYS': int(os.environ.get('VMP_RPT_MAX_DAYS', '370')),
+    # 一份报表最多输出几条"下一步建议"，超出按严重度截断。
+    'ADVICE_MAX': int(os.environ.get('VMP_RPT_ADVICE_MAX', '12')),
+    # "处置及时率"口径：病毒检出后 N 天内完成处置算及时。
+    'DISPOSE_TIMELY_DAYS': int(os.environ.get('VMP_RPT_TIMELY_DAYS', '7')),
+    # 报表里可否出现具体主机 IP / 域名 / 服务名。领导要的是"哪台机器出事"，默认允许。
+    'ALLOW_DETAIL_IPS': os.environ.get('VMP_RPT_ALLOW_DETAIL_IPS', 'true').lower() == 'true',
+    # 申请人姓名默认只做 TOP-N 计数、不出明细（报表会被带出机器，姓名是个人信息）。
+    'ALLOW_APPLICANT_NAMES': os.environ.get('VMP_RPT_ALLOW_APPLICANT_NAMES', 'false').lower() == 'true',
+}
+
 
 # 防火墙模块：主机同步读取的 Ansible inventory 文件路径（Ansible 服务器上）。
 # 默认为 /etc/ansible/hosts；若 [windows] 组在其他文件（如动态 inventory），在此指定：
@@ -224,27 +314,27 @@ ALLOWED_HOSTS = ['*']
 
 # CSRF trusted origins for SSO integration
 CSRF_TRUSTED_ORIGINS = [
-    'https://vmplatform.XXXX.com',
-    'https://sso.XXXX.com',
-    'http://vmplatform.XXXX.com',
-    'https://dev.sso.XXXX.com',
+    'https://vmplatform.4307.com',
+    'https://sso.4307.com',
+    'http://vmplatform.4307.com',
+    'https://dev.sso.4307.com',
 ]
 
 VCENTER_CONFIG = {
     # 生产环境请通过环境变量覆盖；若填主机名解析不了(getaddrinfo failed)，改用 vCenter 的 IP
-    'HOST': os.environ.get('VMP_VCENTER_HOST', "x.x.2.40"),
+    'HOST': os.environ.get('VMP_VCENTER_HOST', "192.168.2.40"),
     # 生产环境请通过环境变量覆盖
     'USERNAME': os.environ.get('VMP_VCENTER_USERNAME', "administrator@vsphere.local"),
     # 生产环境请通过环境变量覆盖
-    'PASSWORD': os.environ.get('VMP_VCENTER_PASSWORD', "NettrixXXXX."),
+    'PASSWORD': os.environ.get('VMP_VCENTER_PASSWORD', "Nettrix4307."),
 }
 ANSIBLE_CONFIG = {
 
-    'HOST': 'x.x.20.226',
+    'HOST': '10.2.20.226',
     # 生产环境请通过环境变量覆盖
-    'USERNAME': os.environ.get('VMP_ANSIBLE_USERNAME', 'xxxx'),
+    'USERNAME': os.environ.get('VMP_ANSIBLE_USERNAME', 'root'),
     # 生产环境请通过环境变量覆盖
-    'PASSWORD': os.environ.get('VMP_ANSIBLE_PASSWORD', 'xxxxxxxx'),
+    'PASSWORD': os.environ.get('VMP_ANSIBLE_PASSWORD', 'rootroot'),
     'WORKDIR': '/etc/ansible',
     'PLAYBOOK': 'playbooks/windows_extend.yml',
     'windows_list': 'inventory.d/windows_dynamic.ini',
@@ -302,6 +392,18 @@ INSTALLED_APPS = [
     # 服务器运维：可写的批量执行器。刻意与 opsanalysis 分开——后者全程只读，
     # 把"能删东西"的模块塞进去会让那条只读红线失去边界（详见 serverops/models.py）
     'serverops',
+    # 链路看板：首页可视化调用链 + 每 5 分钟批量探活。只读展示，自身不下发任何变更。
+    'linkboard',
+    # 报表管理：按日期区间汇总运维/安全/稳定性指标并出 PDF。
+    # 这一个目录就是平台全部"把数据搬出机器"的出口，评审外泄面时只看它。
+    'reports',
+    # REST API v1（前后端分离重构阶段一）：Django REST Framework，
+    # 只做薄接口层，业务口径一律委托各 app 既有 services/serializers
+    'rest_framework',
+    'api',
+    # 新版 SPA 入口（/app/）：服务 frontend/ 构建出的静态产物（spa/static/spa/），
+    # 未构建时不影响任何旧页面
+    'spa',
     # 放最后：sysmanage.apps.ready() 要把库里的配置覆盖写回 settings，
     # 需要其它 app 的模型都已加载完毕
     'sysmanage',
@@ -348,8 +450,8 @@ DATABASES = {
         'NAME': 'h8667_vm_resize',
         'USER': 'root',
         # 生产环境请通过环境变量覆盖
-        'PASSWORD': os.environ.get('VMP_DB_PASSWORD', 'xxxxx'),
-        'HOST': '10.2.xx.xxx',
+        'PASSWORD': os.environ.get('VMP_DB_PASSWORD', 'Abcd1234.'),
+        'HOST': '10.2.20.139',
         'PORT': '3306',
         'TEST': {
             'CHARSET': 'utf8mb4',
@@ -428,4 +530,3 @@ DEV_SSO_LOGOUT_URI = 'dev.sso.4307.com/ctrl/logout/'
 
 TOKEN_KEY = 'x-token'
 PATCH_SAMESITE_KEYS = [TOKEN_KEY]
-

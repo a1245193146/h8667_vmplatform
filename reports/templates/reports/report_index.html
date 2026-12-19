@@ -1,0 +1,168 @@
+{% extends "resize/base.html" %}
+{% load vmp_static %}
+{% block title %}报表管理 - 信息系统运维平台{% endblock %}
+{% block extra_css %}
+<link href="{% vmp_static 'reports/css/report.css' %}" rel="stylesheet">
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-4 vmp-fade-in">
+
+    <div class="vmp-page-head mb-3">
+        <div class="kicker small text-uppercase text-muted">报表管理</div>
+        <h4 class="mb-1">系统运行与风险评估报表</h4>
+        <p class="rp-head-note mb-0">
+            <strong>报表只读已经落库的数据</strong>——不发 ansible、不连控制机、不动 nginx。
+        </p>
+    </div>
+
+    <div class="row g-3">
+        <div class="col-lg-5">
+            <div class="card card-lift h-auto">
+                <div class="card-header">生成一份报表</div>
+                <div class="card-body">
+                    <form method="post" action="{% url 'rp_generate' %}" class="rp-form-row">
+                        {% csrf_token %}
+                        <div class="rp-field">
+                            <label for="rp-start">开始日期（含）</label>
+                            <input type="date" class="form-control form-control-sm" id="rp-start"
+                                   name="start" value="{{ default_start }}" required>
+                        </div>
+                        <div class="rp-field">
+                            <label for="rp-end">结束日期（含）</label>
+                            <input type="date" class="form-control form-control-sm" id="rp-end"
+                                   name="end" value="{{ default_end }}" required>
+                        </div>
+                        <div class="rp-field">
+                            <label>快捷区间</label>
+                            <div class="rp-quick">
+                                {% for d, label in quick %}
+                                <button type="button" class="btn btn-sm btn-outline-secondary rp-quick-btn"
+                                        data-days="{{ d }}">{{ label }}</button>
+                                {% endfor %}
+                            </div>
+                        </div>
+                        <div class="w-100">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" name="force" id="rp-force">
+                                <label class="form-check-label small" for="rp-force"
+                                       title="这个区间已有定稿报表时才需要勾">强制重新生成</label>
+                            </div>
+                        </div>
+                        <div class="w-100 d-flex align-items-center gap-2">
+                            <button type="submit" class="btn btn-primary btn-sm">生成报表</button>
+                            <span class="rp-hint">区间上限 {{ max_days }} 天</span>
+                        </div>
+                    </form>
+
+                    <hr>
+                    <p class="rp-hint mb-0"
+                       title="一次生成要跑上百条聚合查询，worker 是单进程的（-P solo），这期间采集、下发、探活都排在它后面；同一个区间再点一次默认给已有那份——领导手上不该同时有两份对不上的数">
+                        生成是异步任务；<strong>不要连续点生成</strong>。
+                        同一区间默认复用已有那份，勾「强制重新生成」才重算。
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-7">
+            <div class="card card-lift">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <span>报表存档</span>
+                    <span class="small text-muted">
+                        共 {{ total }} 份 · 已生成 {{ counts.success }}
+                        {% if counts.in_progress %}· 进行中 {{ counts.in_progress }}{% endif %}
+                        {% if counts.failed %}· 失败 {{ counts.failed }}{% endif %}
+                    </span>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0 rp-table">
+                        <thead>
+                            <tr>
+                                <th>编号</th>
+                                <th>统计区间</th>
+                                <th class="rp-num">天数</th>
+                                <th>状态</th>
+                                <th class="rp-num">得分</th>
+                                <th>等级</th>
+                                <th>生成人</th>
+                                <th>创建时间</th>
+                                <th>操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in rows %}
+                            <tr>
+                                <td class="rp-num">#{{ row.pk }}</td>
+                                <td>{{ row.period_label }}</td>
+                                <td class="rp-num">{{ row.days }}</td>
+                                <td>
+                                    {% if row.status == 'success' %}
+                                    <span class="vmp-tag vmp-tag-ok">{{ row.get_status_display }}</span>
+                                    {% elif row.status == 'failed' %}
+                                    <span class="vmp-tag vmp-tag-bad">{{ row.get_status_display }}</span>
+                                    {% else %}
+                                    <span class="vmp-tag vmp-tag-warn">{{ row.get_status_display }}</span>
+                                    {% endif %}
+                                </td>
+                                <td class="rp-num">
+                                    {% if row.risk_score is None %}<span class="rp-na">未评</span>
+                                    {% else %}{{ row.risk_score }}{% endif %}
+                                </td>
+                                <td>{{ row.get_risk_level_display }}</td>
+                                <td>{{ row.generated_by|default:'—' }}</td>
+                                <td class="small text-muted">{{ row.created_at|date:'Y-m-d H:i' }}</td>
+                                <td class="text-nowrap">
+                                    <a class="btn btn-sm btn-outline-primary"
+                                       href="{% url 'rp_detail' row.pk %}">详情</a>
+                                    {% if row.status == 'success' and row.redacted %}
+                                    <a class="btn btn-sm btn-outline-success"
+                                       href="{% url 'rp_pdf' row.pk %}">PDF</a>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr>
+                                <td colspan="9" class="text-muted text-center py-4">
+                                    还没有报表存档。用左边的表单生成第一份。
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <div class="card-footer rp-hint">
+                    最近 {{ rows|length }} 份，存档不自动清理。
+                    未过脱敏闸的行只给"详情"不给"PDF"。
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    // 快捷区间只改两个 date input 的值，提交仍走表单本身——
+    // 不在这里算任何口径，区间合法性与天数上限由服务端 Range.build 判定。
+    (function () {
+        var s = document.getElementById('rp-start');
+        var e = document.getElementById('rp-end');
+        Array.prototype.forEach.call(document.querySelectorAll('.rp-quick-btn'), function (b) {
+            b.addEventListener('click', function () {
+                var days = parseInt(b.getAttribute('data-days'), 10);
+                var end = new Date();
+                var start = new Date(end.getTime() - (days - 1) * 86400000);
+                function fmt(d) {
+                    var m = String(d.getMonth() + 1);
+                    var dd = String(d.getDate());
+                    return d.getFullYear() + '-' + (m.length < 2 ? '0' + m : m) +
+                        '-' + (dd.length < 2 ? '0' + dd : dd);
+                }
+                s.value = fmt(start);
+                e.value = fmt(end);
+            });
+        });
+    }());
+</script>
+{% endblock %}

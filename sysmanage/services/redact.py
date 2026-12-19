@@ -15,8 +15,13 @@ _KV_SECRET = re.compile(
     # 只匹配裸 password 会漏掉 ansible 最常用的 ansible_password=xxx。
     # 前缀必须以 _ 或 - 结尾，故 xxpassword 这种"更长标识符的一部分"不会误命中。
     r'(?i)\b((?:[A-Za-z0-9]*[_\-])?'
-    r'(?:password|passwd|pwd|passphrase|secret|token|access[_-]?key|secret[_-]?key'
+    r'(?:password|passwd|pwd|passphrase|pass|secret|token|access[_-]?key|secret[_-]?key'
     r'|api[_-]?key|apikey|credential|authorization|proxy-authorization|cookie|set-cookie'
+    # 会话类标识：内网门户（Solon/Spring 系）的会话 cookie 名是 SOLONID，
+    # 形如 SOLONID=678aff7e…（32 位十六进制）。它不含 "password" 字样，原来的规则一条
+    # 都命中不了，而"拿到它等于拿到这个人的登录态"，危害与口令同级，必须锚定。
+    # 顺序上 pass 排在 passphrase 之后，避免 passphrase 被前缀截断成 pass。
+    r'|solonid|jsessionid|phpsessid|session[_-]?id|xsrf[_-]?token|csrf[_-]?token'
     r'|private[_-]?key|ssh-rsa))\b(\s*[=:]\s*)'
     # 值是 Basic/Bearer 时交给 _BEARER 处理，否则这里只会吃掉"Bearer"这个词、把真令牌留下
     r'(?!(?:basic|bearer)\s)'
@@ -24,7 +29,12 @@ _KV_SECRET = re.compile(
     # 若把引号排除在字符类之外就整条匹配不上，密码会原样留下
     r'(["\']?[^\s,;"\'&]{1,200}["\']?)')
 _BEARER = re.compile(r'(?i)\b(basic|bearer)\s+[A-Za-z0-9+/=\-_.]{8,}')
-_URL_USERINFO = re.compile(r'(?i)\b(https?://)([^/\s:@]+):([^/\s@]+)@')
+# 协议不能只认 http：报表/看板提交 Celery 失败时，kombu 抛出的原文常是
+# redis://:口令@host:6379/0 这种形态，而那串字会被贴进 messages（进 HTML）
+# 和 ReportSnapshot.error（进详情页）。留痕侧同样吃这条规则，所以一次加宽两边都受益。
+# 用户名那一半用 *：broker 连接串最常见的恰恰是**空用户名**（redis://:pw@host），
+# 写成 + 就等于给最典型的那种泄露开了个口子。
+_URL_USERINFO = re.compile(r'(?i)\b([a-z][a-z0-9+.\-]{1,15}://)([^/\s:@]*):([^/\s@]+)@')
 _LONG_B64 = re.compile(r'\b[A-Za-z0-9+/]{40,}={0,2}\b')
 _JWT = re.compile(r'\beyJ[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*')
 

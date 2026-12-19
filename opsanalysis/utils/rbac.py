@@ -1,7 +1,8 @@
 """运维分析模块权限装饰器。
 
-第一阶段全部为只读分析，无危险操作；但仍要求 SSO 登录，且触发采集/登记维护
-限管理员。复用 resize.sso_utils（与 firewall/antivirus 同口径）。
+模块全程只读分析、无危险操作，2026-10 起分析/排查/发现/登记维护对所有
+SSO 登录用户开放；仅删除关联登记（service_delete，共享数据、看板/报表依赖）
+仍限管理员。复用 resize.sso_utils（与 firewall/antivirus 同口径）。
 """
 from functools import wraps
 
